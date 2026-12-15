@@ -1,0 +1,78 @@
+{
+  "users": [
+    {
+      "id": "usr-admin-default",
+      "username": "admin",
+      "password_hash": "$2b$10$m4rMEUPxI6xNgRP4vB9EZeVa7XKqRB6pK54pDKCEIH6k7eOpe8pYm",
+      "full_name": "Platform Administrator",
+      "email": "admin@sla-insights.local",
+      "role": "Platform Admin",
+      "status": "active",
+      "must_change_password": 1,
+      "last_login": "2026-12-15T07:26:01.769Z",
+      "created_at": "2026-12-15T07:25:17.924Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "ses-4db2c8b2",
+      "user_id": "usr-admin-default",
+      "token": "ba53ce00-d107-41dd-ade5-6d3db23e5ec7-b9c36270-3b74-400f-b645-b48e183f02f1",
+      "expires_at": "2026-12-15T15:25:18.391Z",
+      "created_at": "2026-12-15T07:25:18.391Z"
+    },
+    {
+      "id": "ses-598649f6",
+      "user_id": "usr-admin-default",
+      "token": "93c1d871-e909-486e-8145-69463c886a1f-1e77faf4-bd54-4d84-88a6-3490143987c4",
+      "expires_at": "2026-12-15T15:26:01.768Z",
+      "created_at": "2026-12-15T07:26:01.768Z"
+    }
+  ],
+  "zabbix_connections": [
+    {
+      "id": "conn-default-1",
+      "name": "Primary Zabbix 7.0 LTS",
+      "frontend_url": "https://zabbix.enterprise.local",
+      "api_url": "https://zabbix.enterprise.local/api_jsonrpc.php",
+      "api_token": "zbxtoken_mock_secret_994821",
+      "timeout": 30,
+      "tls_verification": 1,
+      "default_timezone": "UTC",
+      "is_enabled": 1,
+      "is_connected": 1,
+      "detected_version": "7.0.2 LTS",
+      "last_tested_at": "2026-12-15T07:25:17.925Z"
+    }
+  ],
+  "settings": {
+    "app_name": "SLA Insights",
+    "organization_name": "Enterprise IT Infrastructure",
+    "default_timezone": "UTC",
+    "default_reporting_period": "last_30_days",
+    "default_page_size": "25",
+    "session_timeout_hours": "8",
+    "min_password_length": "8",
+    "login_max_attempts": "5"
+  },
+  "audit_logs": [
+    {
+      "id": "aud-5a6fd596",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "LOGIN_SUCCESS",
+      "details": "User admin logged in successfully",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T07:25:18.392Z"
+    },
+    {
+      "id": "aud-e94dc604",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "LOGIN_SUCCESS",
+      "details": "User admin logged in successfully",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T07:26:01.769Z"
+    }
+  ]
+}

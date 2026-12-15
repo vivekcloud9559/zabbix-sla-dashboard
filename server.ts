@@ -4,7 +4,6 @@
  */
 
 import express from 'express';
-import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
@@ -13,6 +12,7 @@ import fs from 'fs';
 import cors from 'cors';
 import * as XLSX from 'xlsx';
 import { Parser } from 'json2csv';
+import { JsonDatabase } from './src/database.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,11 +23,7 @@ app.use(cors());
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const DATA_DIR = process.env.DATA_DIR || (fs.existsSync('/app/data') ? '/app/data' : process.cwd());
-if (!fs.existsSync(DATA_DIR)) {
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
-}
-const DB_PATH = path.join(DATA_DIR, 'database.sqlite');
-const db = new Database(DB_PATH);
+const db = new JsonDatabase(DATA_DIR);
 
 // Initialize Database Tables safely
 try {
