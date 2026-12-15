@@ -22,7 +22,11 @@ app.use(express.json());
 app.use(cors());
 
 const PORT = 3000;
-const DB_PATH = path.join(__dirname, 'database.sqlite');
+const DATA_DIR = process.env.DATA_DIR || (fs.existsSync('/app/data') ? '/app/data' : process.cwd());
+if (!fs.existsSync(DATA_DIR)) {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
+}
+const DB_PATH = path.join(DATA_DIR, 'database.sqlite');
 const db = new Database(DB_PATH);
 
 // Initialize Database Tables safely
@@ -783,9 +787,12 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(__dirname, 'dist')));
+    const distPath = fs.existsSync(path.join(__dirname, 'index.html'))
+      ? __dirname
+      : path.join(__dirname, 'dist');
+    app.use(express.static(distPath));
     app.get('*', (req, res) => {
-      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+      res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
