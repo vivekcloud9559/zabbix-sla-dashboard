@@ -193,20 +193,15 @@ export class JsonDatabase {
           }));
         }
 
-        if (norm.startsWith('SELECT id, name, frontend_url, api_url, timeout, tls_verification, default_timezone, is_enabled, is_connected, detected_version, last_tested_at FROM zabbix_connections')) {
-          return db.data.zabbix_connections.map(c => ({
-            id: c.id,
-            name: c.name,
-            frontend_url: c.frontend_url,
-            api_url: c.api_url,
-            timeout: c.timeout,
-            tls_verification: c.tls_verification,
-            default_timezone: c.default_timezone,
-            is_enabled: c.is_enabled,
-            is_connected: c.is_connected,
-            detected_version: c.detected_version,
-            last_tested_at: c.last_tested_at
-          }));
+        if (norm.includes('FROM zabbix_connections')) {
+          let conns = [...db.data.zabbix_connections];
+          if (norm.includes('WHERE is_enabled = 1') || norm.includes('is_enabled = 1')) {
+            conns = conns.filter(c => c.is_enabled === 1);
+          }
+          if (norm.includes('ORDER BY is_connected DESC')) {
+            conns.sort((a, b) => (b.is_connected || 0) - (a.is_connected || 0));
+          }
+          return conns;
         }
 
         if (norm.startsWith('SELECT key, value FROM settings')) {
@@ -340,7 +335,29 @@ export class JsonDatabase {
           return { changes: 1 };
         }
 
-        // Zabbix Connections UPDATE
+        // Zabbix Connections UPDATE full
+        if (norm.includes('UPDATE zabbix_connections SET name = ?')) {
+          const [name, frontend_url, api_url, api_token, timeout, tls_verification, default_timezone, is_enabled, is_connected, detected_version, last_tested_at, id] = params;
+          const c = db.data.zabbix_connections.find(conn => conn.id === id);
+          if (c) {
+            c.name = name;
+            c.frontend_url = frontend_url;
+            c.api_url = api_url;
+            if (api_token) c.api_token = api_token;
+            c.timeout = timeout !== undefined ? timeout : c.timeout;
+            c.tls_verification = tls_verification !== undefined ? tls_verification : c.tls_verification;
+            c.default_timezone = default_timezone || c.default_timezone;
+            c.is_enabled = is_enabled !== undefined ? is_enabled : c.is_enabled;
+            c.is_connected = is_connected !== undefined ? is_connected : c.is_connected;
+            c.detected_version = detected_version || c.detected_version;
+            c.last_tested_at = last_tested_at || new Date().toISOString();
+            db.save();
+            return { changes: 1 };
+          }
+          return { changes: 0 };
+        }
+
+        // Zabbix Connections UPDATE status / test
         if (norm.startsWith('UPDATE zabbix_connections SET is_connected = ?, detected_version = ?, last_tested_at = ? WHERE id = ?')) {
           const [is_connected, detected_version, last_tested_at, id] = params;
           const c = db.data.zabbix_connections.find(conn => conn.id === id);

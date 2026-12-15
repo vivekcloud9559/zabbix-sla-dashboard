@@ -9,7 +9,7 @@
       "role": "Platform Admin",
       "status": "active",
       "must_change_password": 1,
-      "last_login": "2026-12-15T07:26:01.769Z",
+      "last_login": "2026-12-15T08:21:24.536Z",
       "created_at": "2026-12-15T07:25:17.924Z"
     }
   ],
@@ -27,6 +27,20 @@
       "token": "93c1d871-e909-486e-8145-69463c886a1f-1e77faf4-bd54-4d84-88a6-3490143987c4",
       "expires_at": "2026-12-15T15:26:01.768Z",
       "created_at": "2026-12-15T07:26:01.768Z"
+    },
+    {
+      "id": "ses-817c761d",
+      "user_id": "usr-admin-default",
+      "token": "6fb1b289-2087-4053-b97a-148d7d71141d-4bfb3d53-a4d8-40ef-b5b5-26c02b76fc10",
+      "expires_at": "2026-12-15T16:18:37.166Z",
+      "created_at": "2026-12-15T08:18:37.166Z"
+    },
+    {
+      "id": "ses-b4c2ad41",
+      "user_id": "usr-admin-default",
+      "token": "731cd129-cfd2-4914-9fe8-9445ac64fea8-ab0996ab-7a83-427a-b49f-f768ee7ee198",
+      "expires_at": "2026-12-15T16:21:24.535Z",
+      "created_at": "2026-12-15T08:21:24.536Z"
     }
   ],
   "zabbix_connections": [
@@ -42,7 +56,7 @@
       "is_enabled": 1,
       "is_connected": 1,
       "detected_version": "7.0.2 LTS",
-      "last_tested_at": "2026-12-15T07:25:17.925Z"
+      "last_tested_at": "2026-12-15T08:21:44.526Z"
     }
   ],
   "settings": {
@@ -73,6 +87,69 @@
       "details": "User admin logged in successfully",
       "ip_address": "127.0.0.1",
       "timestamp": "2026-12-15T07:26:01.769Z"
+    },
+    {
+      "id": "aud-97033330",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "LOGIN_SUCCESS",
+      "details": "User admin logged in successfully",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T08:18:37.167Z"
+    },
+    {
+      "id": "aud-1765ff71",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "ZABBIX_CONN_TEST_FAILED",
+      "details": "Failed testing Zabbix connection Primary Zabbix 7.0 LTS: fetch failed",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T08:18:54.838Z"
+    },
+    {
+      "id": "aud-3f3f3856",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "ZABBIX_CONN_UPDATED",
+      "details": "Updated Zabbix connection: Updated On-Prem Zabbix",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T08:19:01.202Z"
+    },
+    {
+      "id": "aud-c9689d8f",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "ZABBIX_CONN_UPDATED",
+      "details": "Updated Zabbix connection: Updated On-Prem Zabbix",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T08:20:01.771Z"
+    },
+    {
+      "id": "aud-b04005c6",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "LOGIN_SUCCESS",
+      "details": "User admin logged in successfully",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T08:21:24.537Z"
+    },
+    {
+      "id": "aud-128f2107",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "ZABBIX_CONN_UPDATED",
+      "details": "Updated Zabbix connection: On-Premises Zabbix 7.0 Cluster",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T08:21:24.595Z"
+    },
+    {
+      "id": "aud-65a04180",
+      "user_id": "usr-admin-default",
+      "username": "admin",
+      "action": "ZABBIX_CONN_UPDATED",
+      "details": "Updated Zabbix connection: Primary Zabbix 7.0 LTS",
+      "ip_address": "127.0.0.1",
+      "timestamp": "2026-12-15T08:21:44.526Z"
     }
   ]
 }

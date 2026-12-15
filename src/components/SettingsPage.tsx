@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Server, Settings, CheckCircle2, Shield, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Server, Settings, CheckCircle2, Shield, Plus, RefreshCw, Trash2, Edit3, AlertCircle, Loader2 } from 'lucide-react';
 import { ZabbixConnection } from '../types';
 
 export const SettingsPage: React.FC = () => {
@@ -8,13 +8,17 @@ export const SettingsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
+  const [testingId, setTestingId] = useState<string | null>(null);
 
-  // New connection form
+  // Connection modal state
   const [showConnModal, setShowConnModal] = useState(false);
+  const [editingConnId, setEditingConnId] = useState<string | null>(null);
   const [connName, setConnName] = useState('');
   const [frontendUrl, setFrontendUrl] = useState('');
   const [apiUrl, setApiUrl] = useState('');
   const [apiToken, setApiToken] = useState('');
+  const [timeoutSec, setTimeoutSec] = useState('30');
+  const [tlsVerification, setTlsVerification] = useState(false); // false = ignore SSL errors for on-prem self-signed
 
   const fetchData = async () => {
     try {
@@ -38,7 +42,32 @@ export const SettingsPage: React.FC = () => {
     fetchData();
   }, []);
 
+  const openAddModal = () => {
+    setEditingConnId(null);
+    setConnName('');
+    setFrontendUrl('');
+    setApiUrl('');
+    setApiToken('');
+    setTimeoutSec('30');
+    setTlsVerification(false);
+    setShowConnModal(true);
+  };
+
+  const openEditModal = (conn: ZabbixConnection) => {
+    setEditingConnId(conn.id);
+    setConnName(conn.name);
+    setFrontendUrl(conn.frontend_url);
+    setApiUrl(conn.api_url);
+    setApiToken(''); // keep blank unless user wants to change
+    setTimeoutSec(String(conn.timeout || 30));
+    setTlsVerification(conn.tls_verification === 1);
+    setShowConnModal(true);
+  };
+
   const handleTestConn = async (id: string) => {
+    setTestingId(id);
+    setError('');
+    setSuccess('');
     try {
       const token = localStorage.getItem('sla_token');
       const res = await fetch(`/api/zabbix/connections/${id}/test`, {
@@ -47,34 +76,62 @@ export const SettingsPage: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Connection test failed');
-      alert(data.message);
+      setSuccess(data.message || `Successfully connected to Zabbix ${data.version}`);
       fetchData();
     } catch (err: any) {
-      alert(err.message);
+      setError(err.message);
+    } finally {
+      setTestingId(null);
     }
   };
 
-  const handleAddConn = async (e: React.FormEvent) => {
+  const handleSaveConn = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setSuccess('');
     try {
       const token = localStorage.getItem('sla_token');
-      const res = await fetch('/api/zabbix/connections', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ name: connName, frontend_url: frontendUrl, api_url: apiUrl, api_token: apiToken })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to add connection');
-      setSuccess('Zabbix connection added successfully');
+      const payload: any = {
+        name: connName,
+        frontend_url: frontendUrl,
+        api_url: apiUrl,
+        timeout: parseInt(timeoutSec, 10) || 30,
+        tls_verification: tlsVerification ? 1 : 0
+      };
+      if (apiToken) {
+        payload.api_token = apiToken;
+      }
+
+      if (editingConnId) {
+        // Update existing connection
+        const res = await fetch(`/api/zabbix/connections/${editingConnId}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to update connection');
+        setSuccess(`Zabbix connection "${connName}" updated successfully ${data.connected ? `(Connected v${data.version})` : ''}`);
+      } else {
+        // Add new connection
+        if (!apiToken) throw new Error('API Token is required for new connection');
+        const res = await fetch('/api/zabbix/connections', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to add connection');
+        setSuccess(`Zabbix connection "${connName}" added successfully ${data.connected ? `(Connected v${data.version})` : ''}`);
+      }
+
       setShowConnModal(false);
-      setConnName('');
-      setFrontendUrl('');
-      setApiUrl('');
-      setApiToken('');
       fetchData();
     } catch (err: any) {
       setError(err.message);
@@ -83,15 +140,18 @@ export const SettingsPage: React.FC = () => {
 
   const handleDeleteConn = async (id: string) => {
     if (!confirm('Are you sure you want to delete this Zabbix connection?')) return;
+    setError('');
+    setSuccess('');
     try {
       const token = localStorage.getItem('sla_token');
       await fetch(`/api/zabbix/connections/${id}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
+      setSuccess('Connection removed.');
       fetchData();
     } catch (err: any) {
-      alert(err.message);
+      setError(err.message);
     }
   };
 
@@ -124,8 +184,18 @@ export const SettingsPage: React.FC = () => {
         <p className="text-sm text-slate-400 mt-1">Configure Zabbix JSON-RPC API endpoints, authentication tokens, and general platform parameters</p>
       </div>
 
-      {error && <div className="p-4 bg-rose-500/10 border border-rose-500/20 rounded-xl text-rose-400 text-xs">{error}</div>}
-      {success && <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-400 text-xs flex items-center gap-2"><CheckCircle2 className="w-4 h-4"/>{success}</div>}
+      {error && (
+        <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400" />
+          <span>{error}</span>
+        </div>
+      )}
+      {success && (
+        <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-400"/>
+          <span>{success}</span>
+        </div>
+      )}
 
       {/* Zabbix Connections Section */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6 shadow-sm">
@@ -136,11 +206,11 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div>
               <h3 className="text-base font-bold text-white">Zabbix Server Connections</h3>
-              <p className="text-xs text-slate-400">Native JSON-RPC API endpoint configurations</p>
+              <p className="text-xs text-slate-400">Native JSON-RPC API endpoint configurations (6.x & 7.x LTS)</p>
             </div>
           </div>
           <button
-            onClick={() => setShowConnModal(true)}
+            onClick={openAddModal}
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition-colors shadow-lg shadow-indigo-600/20"
           >
             <Plus className="w-4 h-4" />
@@ -152,27 +222,45 @@ export const SettingsPage: React.FC = () => {
           {connections.map((c) => (
             <div key={c.id} className="bg-slate-950 border border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <div className="font-bold text-white text-base">{c.name}</div>
+                <div>
+                  <div className="font-bold text-white text-base">{c.name}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {c.tls_verification === 0 ? 'SSL Verify: Disabled (Self-Signed Allowed)' : 'SSL Verify: Enforced'} • Timeout: {c.timeout || 30}s
+                  </div>
+                </div>
                 <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
                   c.is_connected ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/25' : 'bg-rose-500/10 text-rose-400 border border-rose-500/25'
                 }`}>
-                  {c.is_connected ? `Connected (${c.detected_version})` : 'Disconnected'}
+                  {c.is_connected ? `Connected (${c.detected_version || 'Live'})` : 'Disconnected'}
                 </span>
               </div>
 
-              <div className="space-y-1.5 text-xs font-mono text-slate-400">
-                <div>Frontend: <span className="text-slate-200">{c.frontend_url}</span></div>
-                <div>API URL: <span className="text-slate-200">{c.api_url}</span></div>
+              <div className="space-y-1.5 text-xs font-mono text-slate-400 bg-slate-900/60 p-3 rounded-xl border border-slate-800/60">
+                <div className="truncate">Frontend: <span className="text-slate-200">{c.frontend_url}</span></div>
+                <div className="truncate">API URL: <span className="text-slate-200">{c.api_url}</span></div>
+                {c.last_tested_at && (
+                  <div className="text-[10px] text-slate-500">Last tested: {new Date(c.last_tested_at).toLocaleString()}</div>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-900">
-                <button
-                  onClick={() => handleTestConn(c.id)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium transition-colors"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Test Connection</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleTestConn(c.id)}
+                    disabled={testingId === c.id}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 rounded-xl text-xs font-medium transition-colors"
+                  >
+                    {testingId === c.id ? <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    <span>{testingId === c.id ? 'Testing...' : 'Test Connection'}</span>
+                  </button>
+                  <button
+                    onClick={() => openEditModal(c)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800/80 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium transition-colors"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit</span>
+                  </button>
+                </div>
                 <button
                   onClick={() => handleDeleteConn(c.id)}
                   className="p-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
@@ -238,12 +326,14 @@ export const SettingsPage: React.FC = () => {
         </form>
       </div>
 
-      {/* Add Connection Modal */}
+      {/* Add / Edit Connection Modal */}
       {showConnModal && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-white mb-4">Add Zabbix Server Connection</h3>
-            <form onSubmit={handleAddConn} className="space-y-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-white mb-4">
+              {editingConnId ? 'Edit Zabbix Server Connection' : 'Add Zabbix Server Connection'}
+            </h3>
+            <form onSubmit={handleSaveConn} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-300 uppercase tracking-wider mb-1.5">Connection Name</label>
                 <input
@@ -251,7 +341,7 @@ export const SettingsPage: React.FC = () => {
                   value={connName}
                   onChange={(e) => setConnName(e.target.value)}
                   required
-                  placeholder="Primary Zabbix 7.0 LTS"
+                  placeholder="e.g. Primary Zabbix 7.0 LTS"
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
                 />
               </div>
@@ -278,18 +368,54 @@ export const SettingsPage: React.FC = () => {
                   placeholder="https://zabbix.yourcompany.com/api_jsonrpc.php"
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
                 />
+                <span className="text-[11px] text-slate-500 mt-1 block">
+                  Tip: If omitted, <code>/api_jsonrpc.php</code> is automatically appended.
+                </span>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 uppercase tracking-wider mb-1.5">API Token</label>
+                <label className="block text-xs font-medium text-slate-300 uppercase tracking-wider mb-1.5">
+                  API Token {editingConnId && <span className="text-slate-500 lowercase font-normal">(leave blank to keep current)</span>}
+                </label>
                 <input
                   type="password"
                   value={apiToken}
                   onChange={(e) => setApiToken(e.target.value)}
-                  required
-                  placeholder="Zabbix API Bearer token"
+                  required={!editingConnId}
+                  placeholder={editingConnId ? '••••••••••••••••••••••••' : 'Zabbix API Bearer token'}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 uppercase tracking-wider mb-1.5">Timeout (seconds)</label>
+                  <input
+                    type="number"
+                    min="5"
+                    max="120"
+                    value={timeoutSec}
+                    onChange={(e) => setTimeoutSec(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2">
+                <label className="flex items-start gap-3 p-3 bg-slate-950 border border-slate-800 rounded-xl cursor-pointer hover:border-slate-700 transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={!tlsVerification}
+                    onChange={(e) => setTlsVerification(!e.target.checked)}
+                    className="mt-0.5 rounded border-slate-700 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-white">Allow Self-Signed / Internal TLS Certificates</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Bypasses SSL rejection for on-prem Zabbix servers using self-signed certs or internal enterprise CAs.
+                    </div>
+                  </div>
+                </label>
               </div>
 
               <div className="flex justify-end gap-3 mt-6">
@@ -304,7 +430,7 @@ export const SettingsPage: React.FC = () => {
                   type="submit"
                   className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-medium transition-colors"
                 >
-                  Save Connection
+                  {editingConnId ? 'Save Changes' : 'Save Connection'}
                 </button>
               </div>
             </form>
