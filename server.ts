@@ -620,84 +620,9 @@ async function fetchRealZabbixSlas(client: ZabbixClient, period?: string, startD
     serviceMap.set(String(s.serviceid), s.name);
   }
 
-  // If no formal SLAs exist yet in Zabbix, but Services or Hosts exist, synthesize SLA entries from Services
+  // If no formal SLAs exist yet in Zabbix, return empty array (do not synthesize mock service/host SLAs)
   if (!zabbixSlas || zabbixSlas.length === 0) {
-    if (allServices.length > 0) {
-      const totalSec = Math.max(1, periodTo - periodFrom);
-      const problems = await client.getProblems({ time_from: periodFrom, limit: 100 }).catch(() => []);
-      
-      return allServices.map((svc: any) => {
-        let downSec = 0;
-        if (svc.problem_tags && Array.isArray(svc.problem_tags)) {
-          for (const p of problems) {
-            const hasMatch = p.tags && p.tags.some((pt: any) => 
-              svc.problem_tags.some((st: any) => st.tag === pt.tag && (!st.value || st.value === pt.value))
-            );
-            if (hasMatch) {
-              const clock = parseInt(p.clock, 10);
-              const rClock = p.r_clock ? parseInt(p.r_clock, 10) : periodTo;
-              downSec += Math.max(0, Math.min(periodTo, rClock) - Math.max(periodFrom, clock));
-            }
-          }
-        }
-        const upSec = Math.max(0, totalSec - downSec);
-        const achievedSli = parseFloat(((upSec / totalSec) * 100).toFixed(2));
-        const targetSli = 99.9;
-        const errBudget = Math.floor((totalSec * (100 - targetSli)) / 100) - downSec;
-
-        return {
-          id: `svc-${svc.serviceid}`,
-          name: `${svc.name} SLA`,
-          service_name: svc.name,
-          period: label,
-          target_sli: targetSli,
-          achieved_sli: achievedSli,
-          uptime: formatDuration(upSec),
-          downtime: formatDuration(downSec),
-          excluded_downtime: '0m',
-          error_budget: errBudget < 0 ? `-${formatDuration(Math.abs(errBudget))}` : formatDuration(errBudget),
-          status: achievedSli >= targetSli ? 'Met' : 'Breached'
-        };
-      });
-    } else {
-      // If neither formal SLAs nor Services exist yet in Zabbix, synthesize SLA entries from monitored hosts
-      const hosts = await client.getHosts({ limit: 25 }).catch(() => []);
-      if (hosts.length > 0) {
-        const totalSec = Math.max(1, periodTo - periodFrom);
-        const problems = await client.getProblems({ time_from: periodFrom, limit: 100 }).catch(() => []);
-        
-        return hosts.map((h: any) => {
-          let downSec = 0;
-          for (const p of problems) {
-            const pHosts = p.hosts || [];
-            if (pHosts.some((ph: any) => String(ph.hostid) === String(h.hostid))) {
-              const clock = parseInt(p.clock, 10);
-              const rClock = p.r_clock ? parseInt(p.r_clock, 10) : periodTo;
-              downSec += Math.max(0, Math.min(periodTo, rClock) - Math.max(periodFrom, clock));
-            }
-          }
-          const upSec = Math.max(0, totalSec - downSec);
-          const achievedSli = parseFloat(((upSec / totalSec) * 100).toFixed(2));
-          const targetSli = 99.9;
-          const errBudget = Math.floor((totalSec * (100 - targetSli)) / 100) - downSec;
-
-          return {
-            id: `host-${h.hostid}`,
-            name: `${h.name || h.host} Availability SLA`,
-            service_name: h.name || h.host,
-            period: label,
-            target_sli: targetSli,
-            achieved_sli: achievedSli,
-            uptime: formatDuration(upSec),
-            downtime: formatDuration(downSec),
-            excluded_downtime: '0m',
-            error_budget: errBudget < 0 ? `-${formatDuration(Math.abs(errBudget))}` : formatDuration(errBudget),
-            status: achievedSli >= targetSli ? 'Met' : 'Breached'
-          };
-        });
-      }
-      return [];
-    }
+    return [];
   }
 
   const results: any[] = [];
