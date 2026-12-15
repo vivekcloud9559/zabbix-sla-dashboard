@@ -46,17 +46,17 @@
   "zabbix_connections": [
     {
       "id": "conn-default-1",
-      "name": "Primary Zabbix 7.0 LTS",
+      "name": "Demo Zabbix (Unconfigured)",
       "frontend_url": "https://zabbix.enterprise.local",
       "api_url": "https://zabbix.enterprise.local/api_jsonrpc.php",
       "api_token": "zbxtoken_mock_secret_994821",
       "timeout": 30,
-      "tls_verification": 1,
+      "tls_verification": 0,
       "default_timezone": "UTC",
       "is_enabled": 1,
-      "is_connected": 1,
-      "detected_version": "7.0.2 LTS",
-      "last_tested_at": "2026-12-15T08:21:44.526Z"
+      "is_connected": 0,
+      "detected_version": "Not Configured",
+      "last_tested_at": null
     }
   ],
   "settings": {

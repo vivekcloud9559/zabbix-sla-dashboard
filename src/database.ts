@@ -335,46 +335,79 @@ export class JsonDatabase {
           return { changes: 1 };
         }
 
-        // Zabbix Connections UPDATE full
-        if (norm.includes('UPDATE zabbix_connections SET name = ?')) {
-          const [name, frontend_url, api_url, api_token, timeout, tls_verification, default_timezone, is_enabled, is_connected, detected_version, last_tested_at, id] = params;
-          const c = db.data.zabbix_connections.find(conn => conn.id === id);
-          if (c) {
-            c.name = name;
-            c.frontend_url = frontend_url;
-            c.api_url = api_url;
-            if (api_token) c.api_token = api_token;
-            c.timeout = timeout !== undefined ? timeout : c.timeout;
-            c.tls_verification = tls_verification !== undefined ? tls_verification : c.tls_verification;
-            c.default_timezone = default_timezone || c.default_timezone;
-            c.is_enabled = is_enabled !== undefined ? is_enabled : c.is_enabled;
-            c.is_connected = is_connected !== undefined ? is_connected : c.is_connected;
-            c.detected_version = detected_version || c.detected_version;
-            c.last_tested_at = last_tested_at || new Date().toISOString();
+        // Zabbix Connections UPDATE
+        if (norm.startsWith('UPDATE zabbix_connections')) {
+          // 1. Startup cleanup query
+          if (norm.includes('api_url LIKE') || norm.includes('mock_secret')) {
+            for (const c of db.data.zabbix_connections) {
+              if (c.api_url?.includes('zabbix.enterprise.local') || c.api_token?.includes('mock_secret')) {
+                c.is_connected = 0;
+                c.detected_version = 'Not Configured';
+                c.name = 'Demo Zabbix (Unconfigured)';
+              }
+            }
             db.save();
             return { changes: 1 };
           }
-          return { changes: 0 };
-        }
 
-        // Zabbix Connections UPDATE status / test
-        if (norm.startsWith('UPDATE zabbix_connections SET is_connected = ?, detected_version = ?, last_tested_at = ? WHERE id = ?')) {
-          const [is_connected, detected_version, last_tested_at, id] = params;
-          const c = db.data.zabbix_connections.find(conn => conn.id === id);
-          if (c) {
-            c.is_connected = is_connected;
-            c.detected_version = detected_version;
-            c.last_tested_at = last_tested_at;
-            db.save();
-            return { changes: 1 };
+          // 2. Query with WHERE id = ?
+          if (norm.includes('WHERE id = ?')) {
+            const id = params[params.length - 1];
+            const c = db.data.zabbix_connections.find(conn => conn.id === id);
+            if (c) {
+              if (norm.includes('name = ?')) {
+                // Full connection update
+                const [name, frontend_url, api_url, api_token, timeout, tls_verification, default_timezone, is_enabled, is_connected, detected_version, last_tested_at] = params;
+                c.name = name;
+                c.frontend_url = frontend_url;
+                c.api_url = api_url;
+                if (api_token) c.api_token = api_token;
+                c.timeout = timeout !== undefined ? timeout : c.timeout;
+                c.tls_verification = tls_verification !== undefined ? tls_verification : c.tls_verification;
+                c.default_timezone = default_timezone || c.default_timezone;
+                c.is_enabled = is_enabled !== undefined ? is_enabled : c.is_enabled;
+                c.is_connected = is_connected !== undefined ? is_connected : c.is_connected;
+                c.detected_version = detected_version || c.detected_version;
+                c.last_tested_at = last_tested_at || new Date().toISOString();
+              } else if (norm.includes('is_connected = 0')) {
+                // Connection failed test update
+                const [last_tested_at] = params;
+                c.is_connected = 0;
+                c.last_tested_at = last_tested_at || new Date().toISOString();
+              } else if (norm.includes('is_connected = 1')) {
+                if (norm.includes('api_url = ?')) {
+                  const [api_url, detected_version, last_tested_at] = params;
+                  c.api_url = api_url;
+                  c.is_connected = 1;
+                  c.detected_version = detected_version;
+                  c.last_tested_at = last_tested_at || new Date().toISOString();
+                } else {
+                  const [detected_version, last_tested_at] = params;
+                  c.is_connected = 1;
+                  c.detected_version = detected_version;
+                  c.last_tested_at = last_tested_at || new Date().toISOString();
+                }
+              } else if (norm.includes('is_connected = ?')) {
+                const [is_connected, detected_version, last_tested_at] = params;
+                c.is_connected = is_connected;
+                if (detected_version) c.detected_version = detected_version;
+                c.last_tested_at = last_tested_at || new Date().toISOString();
+              }
+              db.save();
+              return { changes: 1 };
+            }
+            return { changes: 0 };
           }
-          return { changes: 0 };
         }
 
         // Zabbix Connections DELETE
-        if (norm.startsWith('DELETE FROM zabbix_connections WHERE id = ?')) {
-          const [id] = params;
-          db.data.zabbix_connections = db.data.zabbix_connections.filter(c => c.id !== id);
+        if (norm.startsWith('DELETE FROM zabbix_connections')) {
+          if (norm.includes('WHERE id = ?')) {
+            const [id] = params;
+            db.data.zabbix_connections = db.data.zabbix_connections.filter(c => c.id !== id);
+          } else {
+            db.data.zabbix_connections = [];
+          }
           db.save();
           return { changes: 1 };
         }

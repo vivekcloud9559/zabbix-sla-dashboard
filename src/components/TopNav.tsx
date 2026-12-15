@@ -1,20 +1,53 @@
-import React, { useState } from 'react';
-import { User as UserIcon, LogOut, Key, CheckCircle2, Sun, Moon, Server } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { User as UserIcon, LogOut, Key, CheckCircle2, Sun, Moon, Server, AlertCircle, ChevronDown, Check, Settings as SettingsIcon } from 'lucide-react';
+import { ZabbixServerOption } from '../types';
 
 interface TopNavProps {
   user: any;
   onLogout: () => void;
   darkMode: boolean;
   setDarkMode: (dark: boolean) => void;
+  onNavigate?: (tab: string) => void;
+  selectedServerId?: string;
+  onSelectServer?: (id: string) => void;
+  serverStatus?: any;
+  onRefreshStatus?: () => void;
 }
 
-export const TopNav: React.FC<TopNavProps> = ({ user, onLogout, darkMode, setDarkMode }) => {
+export const TopNav: React.FC<TopNavProps> = ({
+  user,
+  onLogout,
+  darkMode,
+  setDarkMode,
+  onNavigate,
+  selectedServerId,
+  onSelectServer,
+  serverStatus,
+  onRefreshStatus
+}) => {
   const [showDropdown, setShowDropdown] = useState(false);
+  const [showServerDropdown, setShowServerDropdown] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  
+  const serverDropdownRef = useRef<HTMLDivElement>(null);
+  const userDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (serverDropdownRef.current && !serverDropdownRef.current.contains(e.target as Node)) {
+        setShowServerDropdown(false);
+      }
+      if (userDropdownRef.current && !userDropdownRef.current.contains(e.target as Node)) {
+        setShowDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,14 +74,127 @@ export const TopNav: React.FC<TopNavProps> = ({ user, onLogout, darkMode, setDar
     }
   };
 
+  const availableServers: ZabbixServerOption[] = serverStatus?.available_servers || [];
+  const activeServerName = serverStatus?.name || 'Zabbix Server';
+
   return (
     <header className="h-16 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-6 shrink-0 z-20">
       <div className="flex items-center gap-4">
-        <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-800/80 rounded-xl border border-slate-700/60 text-xs text-slate-300">
-          <Server className="w-4 h-4 text-indigo-400" />
-          <span className="font-medium">Zabbix Server:</span>
-          <span className="text-emerald-400 font-semibold">Primary 7.0 LTS</span>
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-1" />
+        {/* Multi-Server Switcher Dropdown */}
+        <div className="relative" ref={serverDropdownRef}>
+          <button
+            onClick={() => setShowServerDropdown(!showServerDropdown)}
+            className={`flex items-center gap-2.5 px-3 py-1.5 rounded-xl border text-xs transition-all shadow-sm ${
+              serverStatus?.mode === 'live'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-slate-200 hover:bg-emerald-500/20'
+                : serverStatus?.mode === 'error'
+                ? 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20'
+            }`}
+            title="Click to switch Zabbix server or configure connections"
+          >
+            {serverStatus?.mode === 'live' ? (
+              <Server className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : serverStatus?.mode === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            ) : (
+              <Server className="w-4 h-4 text-amber-400 shrink-0" />
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 font-normal hidden sm:inline">Server:</span>
+              <span className="font-semibold truncate max-w-[170px] text-white">
+                {activeServerName}
+              </span>
+              {serverStatus?.mode === 'live' && serverStatus.version && (
+                <span className="text-[10px] text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
+                  v{serverStatus.version}
+                </span>
+              )}
+              {serverStatus?.mode === 'demo' && (
+                <span className="text-[10px] text-amber-400 bg-amber-500/20 px-1.5 py-0.5 rounded font-medium">
+                  Demo
+                </span>
+              )}
+            </div>
+
+            {serverStatus?.mode === 'live' && (
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-0.5" />
+            )}
+
+            <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${showServerDropdown ? 'rotate-180' : ''}`} />
+          </button>
+
+          {showServerDropdown && (
+            <div className="absolute left-0 mt-2 w-80 bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl py-2 z-50 overflow-hidden animate-in fade-in-50 slide-in-from-top-1 duration-150">
+              <div className="px-4 py-2 border-b border-slate-800 flex items-center justify-between">
+                <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                  Switch Active Zabbix Server
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {availableServers.length} Available
+                </span>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto py-1 divide-y divide-slate-800/40">
+                {availableServers.length === 0 ? (
+                  <div className="px-4 py-3 text-xs text-slate-400 text-center">
+                    No Zabbix servers configured yet.
+                  </div>
+                ) : (
+                  availableServers.map((server) => {
+                    const isSelected = selectedServerId === server.id || (!selectedServerId && serverStatus?.active_server_id === server.id);
+                    return (
+                      <button
+                        key={server.id}
+                        onClick={() => {
+                          if (onSelectServer) onSelectServer(server.id);
+                          setShowServerDropdown(false);
+                        }}
+                        className={`w-full px-4 py-2.5 text-left flex items-start justify-between gap-3 transition-colors ${
+                          isSelected ? 'bg-indigo-600/15 border-l-2 border-indigo-500' : 'hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-white truncate">
+                              {server.name}
+                            </span>
+                            {server.is_demo ? (
+                              <span className="text-[9px] px-1.5 py-0.2 bg-amber-500/20 text-amber-300 rounded font-medium">Demo</span>
+                            ) : (
+                              <span className="text-[9px] px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 rounded font-medium">Live</span>
+                            )}
+                          </div>
+                          {server.url && (
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5 font-mono">
+                              {server.url}
+                            </div>
+                          )}
+                        </div>
+                        {isSelected && (
+                          <Check className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="p-2 border-t border-slate-800 bg-slate-950/50">
+                <button
+                  onClick={() => {
+                    setShowServerDropdown(false);
+                    if (onNavigate) onNavigate('settings');
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-medium transition-colors"
+                >
+                  <SettingsIcon className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Manage Servers in Settings</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -61,7 +207,7 @@ export const TopNav: React.FC<TopNavProps> = ({ user, onLogout, darkMode, setDar
           {darkMode ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5" />}
         </button>
 
-        <div className="relative">
+        <div className="relative" ref={userDropdownRef}>
           <button
             onClick={() => setShowDropdown(!showDropdown)}
             className="flex items-center gap-3 pl-3 pr-4 py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-xl transition-colors"

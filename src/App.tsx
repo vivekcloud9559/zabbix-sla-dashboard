@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Login } from './components/Login';
 import { Sidebar } from './components/Sidebar';
 import { TopNav } from './components/TopNav';
@@ -24,6 +24,33 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
   const [loadingUser, setLoadingUser] = useState(true);
+  
+  // Multi-server state
+  const [selectedServerId, setSelectedServerId] = useState<string>(() => localStorage.getItem('selected_zabbix_server_id') || '');
+  const [serverStatus, setServerStatus] = useState<any>(null);
+
+  const fetchServerStatus = useCallback(async (targetServerId?: string) => {
+    const savedToken = localStorage.getItem('sla_token');
+    if (!savedToken) return;
+
+    try {
+      const activeId = targetServerId !== undefined ? targetServerId : selectedServerId;
+      const url = activeId ? `/api/zabbix/status?server_id=${encodeURIComponent(activeId)}` : '/api/zabbix/status';
+      const res = await fetch(url, {
+        headers: { 'Authorization': `Bearer ${savedToken}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setServerStatus(data);
+        if (data.active_server_id && (!selectedServerId || selectedServerId === 'auto')) {
+          setSelectedServerId(data.active_server_id);
+          localStorage.setItem('selected_zabbix_server_id', data.active_server_id);
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to fetch zabbix status', e);
+    }
+  }, [selectedServerId]);
 
   useEffect(() => {
     const fetchMe = async () => {
@@ -40,6 +67,7 @@ export default function App() {
         if (res.ok) {
           setUser(data.user);
           setToken(savedToken);
+          fetchServerStatus();
         } else {
           localStorage.removeItem('sla_token');
           setToken(null);
@@ -53,12 +81,28 @@ export default function App() {
       }
     };
     fetchMe();
-  }, [token]);
+  }, [token, fetchServerStatus]);
+
+  // Periodic server health refresh
+  useEffect(() => {
+    if (!token) return;
+    const interval = setInterval(() => {
+      fetchServerStatus();
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [token, fetchServerStatus]);
+
+  const handleSelectServer = (serverId: string) => {
+    setSelectedServerId(serverId);
+    localStorage.setItem('selected_zabbix_server_id', serverId);
+    fetchServerStatus(serverId);
+  };
 
   const handleLoginSuccess = (newToken: string, newUser: any) => {
     localStorage.setItem('sla_token', newToken);
     setToken(newToken);
     setUser(newUser);
+    fetchServerStatus();
   };
 
   const handleLogout = async () => {
@@ -93,6 +137,8 @@ export default function App() {
     return <Login onLoginSuccess={handleLoginSuccess} />;
   }
 
+  const availableServers = serverStatus?.available_servers || [];
+
   return (
     <div className={`min-h-screen flex bg-slate-950 text-slate-100 ${darkMode ? 'dark' : ''}`}>
       <Sidebar
@@ -108,15 +154,53 @@ export default function App() {
           onLogout={handleLogout}
           darkMode={darkMode}
           setDarkMode={setDarkMode}
+          onNavigate={setCurrentTab}
+          selectedServerId={selectedServerId}
+          onSelectServer={handleSelectServer}
+          serverStatus={serverStatus}
+          onRefreshStatus={() => fetchServerStatus()}
         />
         <main className="flex-1 overflow-y-auto bg-slate-950">
-          {currentTab === 'dashboard' && <Dashboard />}
-          {currentTab === 'sla-reports' && <SlaReports onSelectSlaForMapping={handleSelectSlaForMapping} />}
-          {currentTab === 'excluded-downtimes' && <ExcludedDowntimes />}
-          {currentTab === 'availability' && <AvailabilityReports />}
-          {currentTab === 'source-mapping' && <SlaMapping selectedSlaId={selectedSlaId} />}
+          {currentTab === 'dashboard' && (
+            <Dashboard
+              onNavigate={setCurrentTab}
+              selectedServerId={selectedServerId}
+            />
+          )}
+          {currentTab === 'sla-reports' && (
+            <SlaReports
+              onSelectSlaForMapping={handleSelectSlaForMapping}
+              onNavigate={setCurrentTab}
+              selectedServerId={selectedServerId}
+              onSelectServer={handleSelectServer}
+              availableServers={availableServers}
+            />
+          )}
+          {currentTab === 'excluded-downtimes' && (
+            <ExcludedDowntimes
+              selectedServerId={selectedServerId}
+            />
+          )}
+          {currentTab === 'availability' && (
+            <AvailabilityReports
+              selectedServerId={selectedServerId}
+              onSelectServer={handleSelectServer}
+              availableServers={availableServers}
+              onNavigate={setCurrentTab}
+            />
+          )}
+          {currentTab === 'source-mapping' && (
+            <SlaMapping
+              selectedSlaId={selectedSlaId}
+              selectedServerId={selectedServerId}
+            />
+          )}
           {currentTab === 'users' && <UserManagement />}
-          {currentTab === 'settings' && <SettingsPage />}
+          {currentTab === 'settings' && (
+            <SettingsPage
+              onServerConfigured={() => fetchServerStatus()}
+            />
+          )}
           {currentTab === 'audit-logs' && <AuditLogsPage />}
         </main>
       </div>

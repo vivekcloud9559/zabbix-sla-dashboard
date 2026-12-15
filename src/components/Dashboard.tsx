@@ -1,16 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { ShieldAlert, Activity, CheckCircle2, AlertTriangle, Server, Cpu, Calendar, TrendingUp } from 'lucide-react';
+import { ShieldAlert, Activity, CheckCircle2, AlertTriangle, AlertCircle, Server, Cpu, Calendar, TrendingUp } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar } from 'recharts';
 import { apiFetch } from '../utils/api';
 
-export const Dashboard: React.FC = () => {
+interface DashboardProps {
+  onNavigate?: (tab: string) => void;
+  selectedServerId?: string;
+}
+
+export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, selectedServerId }) => {
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const fetchStats = async () => {
+      setLoading(true);
       try {
-        const data = await apiFetch('/api/dashboard/stats');
+        const param = selectedServerId ? `?server_id=${encodeURIComponent(selectedServerId)}` : '';
+        const data = await apiFetch(`/api/dashboard/stats${param}`);
         setStats(data);
       } catch (err) {
         console.error('Failed to fetch dashboard stats', err);
@@ -19,7 +26,7 @@ export const Dashboard: React.FC = () => {
       }
     };
     fetchStats();
-  }, []);
+  }, [selectedServerId]);
 
   if (loading || !stats) {
     return (
@@ -43,6 +50,59 @@ export const Dashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Connection Status Banners */}
+      {stats.error ? (
+        <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-rose-300">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-sm text-rose-200">Zabbix Server Connection Error</div>
+              <div className="text-xs text-rose-300/80 mt-0.5 font-mono">{stats.error}</div>
+              <div className="text-[11px] text-slate-400 mt-1">Make sure the URL is reachable, the API Token is valid, and self-signed TLS certificates are permitted in Settings.</div>
+            </div>
+          </div>
+          {onNavigate && (
+            <button
+              onClick={() => onNavigate('settings')}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold shrink-0 transition-colors"
+            >
+              Open Settings
+            </button>
+          )}
+        </div>
+      ) : !stats.is_live ? (
+        <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-300">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-sm text-amber-200">Demo Mode Active (Sample Metrics)</div>
+              <div className="text-xs text-amber-300/80 mt-0.5">
+                You are currently viewing demonstration data. No live Zabbix server is connected yet.
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                Configure your on-premises Zabbix JSON-RPC API endpoint in Settings, or pass ZABBIX_URL and ZABBIX_API_TOKEN in docker-compose.yml.
+              </div>
+            </div>
+          </div>
+          {onNavigate && (
+            <button
+              onClick={() => onNavigate('settings')}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold shrink-0 transition-colors"
+            >
+              Connect Zabbix Server
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="p-3 bg-emerald-500/10 border border-emerald-500/25 rounded-xl flex items-center justify-between text-xs text-emerald-300">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span>Live Zabbix Stream: Connected to <strong className="text-white font-mono">{stats.server_url || 'Active Server'}</strong></span>
+          </div>
+          <span className="text-[11px] text-emerald-400/80 font-medium">Telemetry Synchronized</span>
+        </div>
+      )}
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-5">

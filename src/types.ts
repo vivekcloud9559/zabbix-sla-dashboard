@@ -24,6 +24,7 @@ export interface SlaItem {
 
 export interface AvailabilityItem {
   group: string;
+  template?: string;
   host: string;
   trigger: string;
   severity: string;
@@ -37,11 +38,37 @@ export interface AvailabilityItem {
   completeness: string;
 }
 
+export interface ZabbixServerOption {
+  id: string;
+  name: string;
+  url?: string;
+  is_connected?: number;
+  version?: string;
+  is_demo?: boolean;
+}
+
+export interface HostGroupOption {
+  groupid: string;
+  name: string;
+}
+
+export interface TemplateOption {
+  templateid: string;
+  name: string;
+}
+
+export interface TriggerOption {
+  triggerid: string;
+  description: string;
+  priority: string;
+}
+
 export interface ZabbixConnection {
   id: string;
   name: string;
   frontend_url: string;
   api_url: string;
+  api_token?: string;
   timeout: number;
   tls_verification: number;
   default_timezone: string;
@@ -60,3 +87,4 @@ export interface AuditLog {
   ip_address: string;
   timestamp: string;
 }
+

@@ -41,13 +41,29 @@ export class ZabbixClient {
 
   constructor(config: ZabbixConnConfig) {
     let apiUrl = config.api_url ? config.api_url.trim() : '';
-    // Normalize API URL if user entered web UI URL without api_jsonrpc.php
-    if (apiUrl && !apiUrl.endsWith('api_jsonrpc.php')) {
-      apiUrl = apiUrl.replace(/\/+$/, '') + '/api_jsonrpc.php';
+    if (apiUrl) {
+      // Prepend http:// if user entered IP or domain without protocol scheme
+      if (!apiUrl.startsWith('http://') && !apiUrl.startsWith('https://')) {
+        apiUrl = 'http://' + apiUrl;
+      }
+      // Remove trailing index.php or zabbix.php if pasted from browser
+      apiUrl = apiUrl.replace(/\/(index\.php|zabbix\.php)(\?.*)?$/, '');
+      // Ensure it ends with /api_jsonrpc.php
+      if (!apiUrl.endsWith('api_jsonrpc.php')) {
+        apiUrl = apiUrl.replace(/\/+$/, '') + '/api_jsonrpc.php';
+      }
     }
+
+    let frontendUrl = config.frontend_url ? config.frontend_url.trim() : '';
+    if (frontendUrl && !frontendUrl.startsWith('http://') && !frontendUrl.startsWith('https://')) {
+      frontendUrl = 'http://' + frontendUrl;
+    }
+
     this.config = {
       ...config,
-      api_url: apiUrl
+      frontend_url: frontendUrl || apiUrl.replace(/\/api_jsonrpc\.php$/, ''),
+      api_url: apiUrl,
+      tls_verification: config.tls_verification !== undefined ? config.tls_verification : 0
     };
   }
 
@@ -55,7 +71,7 @@ export class ZabbixClient {
    * Execute raw JSON-RPC call to Zabbix API
    */
   public async call(method: string, params: any = {}, id: number = 1): Promise<any> {
-    if (this.config.tls_verification === 0) {
+    if (this.config.tls_verification === 0 || this.config.tls_verification === undefined) {
       process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
     }
 
@@ -67,7 +83,8 @@ export class ZabbixClient {
     };
 
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json-rpc',
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/plain, */*',
       'User-Agent': 'SLA-Insights-Zabbix-Client/1.0'
     };
 
@@ -92,7 +109,7 @@ export class ZabbixClient {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        throw new Error(`Zabbix HTTP error: ${response.status} ${response.statusText}`);
+        throw new Error(`Zabbix HTTP ${response.status} ${response.statusText}`);
       }
 
       const json = await response.json();
@@ -108,15 +125,41 @@ export class ZabbixClient {
       if (err.name === 'AbortError') {
         throw new Error(`Zabbix API request timed out after ${timeoutSec}s`);
       }
-      throw err;
+      const cause = err.cause;
+      let causeMsg = '';
+      if (cause) {
+        causeMsg = cause.message || cause.code || String(cause);
+      }
+      const displayErr = causeMsg && causeMsg !== err.message ? `${err.message} (${causeMsg})` : err.message;
+      throw new Error(`Zabbix API request to ${this.config.api_url} failed: ${displayErr}`);
     }
   }
 
   /**
-   * Test connection and retrieve detected Zabbix version
+   * Test connection and retrieve detected Zabbix version with intelligent URL fallback
    */
   public async testConnection(): Promise<{ version: string; success: boolean }> {
-    const rawVersion = await this.call('apiinfo.version', {});
+    let rawVersion: any;
+    try {
+      rawVersion = await this.call('apiinfo.version', {});
+    } catch (firstErr: any) {
+      // If root endpoint failed (e.g. 404 or connection error), attempt /zabbix/ subpath common on Linux packages
+      if (!this.config.api_url.includes('/zabbix/')) {
+        const altUrl = this.config.api_url.replace('/api_jsonrpc.php', '/zabbix/api_jsonrpc.php');
+        const originalUrl = this.config.api_url;
+        try {
+          this.config.api_url = altUrl;
+          rawVersion = await this.call('apiinfo.version', {});
+          console.log(`Auto-detected Zabbix API at subpath: ${altUrl}`);
+        } catch {
+          this.config.api_url = originalUrl;
+          throw firstErr;
+        }
+      } else {
+        throw firstErr;
+      }
+    }
+
     const version = String(rawVersion);
     // Verify auth token with host.get or api user verification
     if (this.config.api_token) {
@@ -194,10 +237,11 @@ export class ZabbixClient {
   /**
    * Fetch Host Groups
    */
-  public async getHostGroups(): Promise<any[]> {
+  public async getHostGroups(options: any = {}): Promise<any[]> {
     return await this.call('hostgroup.get', {
       output: ['groupid', 'name'],
-      real_hosts: true
+      real_hosts: true,
+      ...options
     });
   }
 
@@ -218,9 +262,10 @@ export class ZabbixClient {
   /**
    * Fetch Templates
    */
-  public async getTemplates(): Promise<any[]> {
+  public async getTemplates(options: any = {}): Promise<any[]> {
     return await this.call('template.get', {
-      output: ['templateid', 'host', 'name']
+      output: ['templateid', 'host', 'name'],
+      ...options
     });
   }
 

@@ -3,9 +3,10 @@ import { GitBranch, Server, Activity, Cpu, CheckCircle2, AlertTriangle, Layers, 
 
 interface SlaMappingProps {
   selectedSlaId?: string;
+  selectedServerId?: string;
 }
 
-export const SlaMapping: React.FC<SlaMappingProps> = ({ selectedSlaId = 'sla-1' }) => {
+export const SlaMapping: React.FC<SlaMappingProps> = ({ selectedSlaId = 'sla-1', selectedServerId }) => {
   const [mappingData, setMappingData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'tree' | 'table'>('tree');
@@ -14,7 +15,8 @@ export const SlaMapping: React.FC<SlaMappingProps> = ({ selectedSlaId = 'sla-1' 
     const fetchMapping = async () => {
       try {
         const token = localStorage.getItem('sla_token');
-        const res = await fetch(`/api/slas/${selectedSlaId}/mapping`, {
+        const param = selectedServerId ? `?server_id=${encodeURIComponent(selectedServerId)}` : '';
+        const res = await fetch(`/api/slas/${selectedSlaId}/mapping${param}`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         const data = await res.json();
@@ -26,7 +28,7 @@ export const SlaMapping: React.FC<SlaMappingProps> = ({ selectedSlaId = 'sla-1' 
       }
     };
     fetchMapping();
-  }, [selectedSlaId]);
+  }, [selectedSlaId, selectedServerId]);
 
   if (loading || !mappingData) {
     return <div className="p-8 text-center text-slate-400 text-sm">Loading source mapping hierarchy...</div>;

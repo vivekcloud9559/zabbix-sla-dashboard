@@ -15,6 +15,9 @@ import { Parser } from 'json2csv';
 import { JsonDatabase } from './src/database.ts';
 import { ZabbixClient, formatDuration, timeAgo } from './src/zabbixClient.ts';
 
+// Automatically allow internal / self-signed TLS certificates common on on-premises Zabbix setups
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -111,18 +114,25 @@ try {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       'conn-default-1',
-      'Primary Zabbix 7.0 LTS',
+      'Demo Zabbix (Unconfigured)',
       'https://zabbix.enterprise.local',
       'https://zabbix.enterprise.local/api_jsonrpc.php',
       'zbxtoken_mock_secret_994821',
       30,
-      1,
+      0,
       'UTC',
       1,
-      1,
-      '7.0.2 LTS',
-      new Date().toISOString()
+      0,
+      'Not Configured',
+      null
     );
+  } else {
+    // If any placeholder connection is present, reset it to unconfigured so old docker volumes never claim connected
+    db.prepare(`
+      UPDATE zabbix_connections 
+      SET is_connected = 0, detected_version = 'Not Configured', name = 'Demo Zabbix (Unconfigured)'
+      WHERE api_url LIKE '%zabbix.enterprise.local%' OR api_token LIKE '%mock_secret%'
+    `).run();
   }
 } catch (e) {
   console.error('Error seeding Zabbix connection:', e);
@@ -206,10 +216,32 @@ const MOCK_SLAS = [
 ];
 
 const MOCK_AVAILABILITY = [
+  // Production / KVM Clusters -> Linux OS by Zabbix agent
   { group: 'Production / KVM Clusters', template: 'Linux OS by Zabbix agent', host: 'pune-kvm-node-01', trigger: 'Host Unavailable (ICMP Ping / Agent)', severity: 'Disaster', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 12m', problem_duration: '48m', availability_pct: 99.88, unavailability_pct: 0.12, incidents: 2, completeness: 'Complete' },
-  { group: 'Production / Database', template: 'PostgreSQL Server Template', host: 'db-postgres-master-01', trigger: 'PostgreSQL Service Down or High Connection Saturation', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 55m', problem_duration: '5m', availability_pct: 99.99, unavailability_pct: 0.01, incidents: 1, completeness: 'Complete' },
+  { group: 'Production / KVM Clusters', template: 'Linux OS by Zabbix agent', host: 'pune-kvm-node-02', trigger: 'High CPU utilization (> 90%)', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '718h 40m', problem_duration: '1h 20m', availability_pct: 99.81, unavailability_pct: 0.19, incidents: 3, completeness: 'Complete' },
+  { group: 'Production / KVM Clusters', template: 'Linux OS by Zabbix agent', host: 'pune-kvm-node-03', trigger: 'Free disk space is less than 10% on volume /', severity: 'Average', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 50m', problem_duration: '10m', availability_pct: 99.98, unavailability_pct: 0.02, incidents: 1, completeness: 'Complete' },
+  // Production / KVM Clusters -> ICMP Ping Template
+  { group: 'Production / KVM Clusters', template: 'ICMP Ping Template', host: 'pune-kvm-gw-01', trigger: 'ICMP Ping Packet Loss > 20%', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 30m', problem_duration: '30m', availability_pct: 99.93, unavailability_pct: 0.07, incidents: 2, completeness: 'Complete' },
+
+  // Production / Database -> PostgreSQL Server Template
+  { group: 'Production / Database', template: 'PostgreSQL Server Template', host: 'db-postgres-master-01', trigger: 'PostgreSQL Service Down or High Connection Saturation', severity: 'Disaster', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 55m', problem_duration: '5m', availability_pct: 99.99, unavailability_pct: 0.01, incidents: 1, completeness: 'Complete' },
+  { group: 'Production / Database', template: 'PostgreSQL Server Template', host: 'db-postgres-replica-01', trigger: 'PostgreSQL replication lag is high (> 30s)', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 10m', problem_duration: '50m', availability_pct: 99.88, unavailability_pct: 0.12, incidents: 3, completeness: 'Complete' },
+  { group: 'Production / Database', template: 'PostgreSQL Server Template', host: 'db-postgres-master-01', trigger: 'Slow queries rate elevated (> 100/min)', severity: 'Average', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '717h 45m', problem_duration: '2h 15m', availability_pct: 99.69, unavailability_pct: 0.31, incidents: 5, completeness: 'Complete' },
+  // Production / Database -> Generic DB Health Check
+  { group: 'Production / Database', template: 'Generic DB Health Check', host: 'db-postgres-master-01', trigger: 'Database Connection Timeout (> 5s)', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 40m', problem_duration: '20m', availability_pct: 99.95, unavailability_pct: 0.05, incidents: 2, completeness: 'Complete' },
+
+  // Production / Load Balancers -> Nginx HTTP Service
   { group: 'Production / Load Balancers', template: 'Nginx HTTP Service', host: 'lb-nginx-edge-01', trigger: 'High HTTP 5xx Error Rate (> 2.5%)', severity: 'Average', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '718h 30m', problem_duration: '1h 30m', availability_pct: 99.79, unavailability_pct: 0.21, incidents: 4, completeness: 'Complete' },
-  { group: 'Staging / Kubernetes', template: 'Kubernetes Node Template', host: 'k8s-worker-pool-02', trigger: 'KubeNodeNotReady or Disk Pressure Warning', severity: 'Warning', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '715h 00m', problem_duration: '5h 00m', availability_pct: 99.30, unavailability_pct: 0.70, incidents: 12, completeness: 'Complete' }
+  { group: 'Production / Load Balancers', template: 'Nginx HTTP Service', host: 'lb-nginx-edge-02', trigger: 'Nginx worker processes hanging', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 25m', problem_duration: '35m', availability_pct: 99.92, unavailability_pct: 0.08, incidents: 2, completeness: 'Complete' },
+  { group: 'Production / Load Balancers', template: 'Nginx HTTP Service', host: 'lb-nginx-edge-01', trigger: 'SSL Certificate expiration within 14 days', severity: 'Warning', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '720h 00m', problem_duration: '0m', availability_pct: 100.0, unavailability_pct: 0.0, incidents: 0, completeness: 'Complete' },
+  // Production / Load Balancers -> HAProxy Health Template
+  { group: 'Production / Load Balancers', template: 'HAProxy Health Template', host: 'lb-haproxy-core-01', trigger: 'Backend Server Down in HAProxy Pool', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '719h 15m', problem_duration: '45m', availability_pct: 99.90, unavailability_pct: 0.10, incidents: 1, completeness: 'Complete' },
+
+  // Staging / Kubernetes -> Kubernetes Node Template
+  { group: 'Staging / Kubernetes', template: 'Kubernetes Node Template', host: 'k8s-worker-pool-02', trigger: 'KubeNodeNotReady or Disk Pressure Warning', severity: 'Warning', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '715h 00m', problem_duration: '5h 00m', availability_pct: 99.30, unavailability_pct: 0.70, incidents: 12, completeness: 'Complete' },
+  { group: 'Staging / Kubernetes', template: 'Kubernetes Node Template', host: 'k8s-worker-pool-01', trigger: 'Kubelet Pod Eviction Threshold Reached', severity: 'Average', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '718h 00m', problem_duration: '2h 00m', availability_pct: 99.72, unavailability_pct: 0.28, incidents: 3, completeness: 'Complete' },
+  // Staging / Kubernetes -> Docker Container Monitoring
+  { group: 'Staging / Kubernetes', template: 'Docker Container Monitoring', host: 'k8s-worker-pool-02', trigger: 'Container unhealthy status detected', severity: 'High', period: 'Last 30 Days', total_duration: '720h 00m', ok_duration: '718h 50m', problem_duration: '1h 10m', availability_pct: 99.84, unavailability_pct: 0.16, incidents: 4, completeness: 'Complete' }
 ];
 
 const MOCK_SOURCE_MAPPINGS = [
@@ -416,18 +448,82 @@ app.delete('/api/users/:id', authenticateToken, requirePlatformAdmin, (req, res)
 });
 
 // --- Active Zabbix Client Resolver & Helpers ---
-function getActiveZabbixClient(): ZabbixClient | null {
+function getActiveZabbixClient(serverId?: string): ZabbixClient | null {
+  // 1. If explicit serverId is provided
+  if (serverId && serverId !== 'auto' && serverId !== 'default') {
+    if (serverId === 'conn-env') {
+      const envUrl = process.env.ZABBIX_URL || process.env.ZABBIX_API_URL;
+      const envToken = process.env.ZABBIX_API_TOKEN || process.env.ZABBIX_TOKEN;
+      if (envUrl && envToken) {
+        let finalApiUrl = envUrl.trim();
+        if (!finalApiUrl.endsWith('api_jsonrpc.php')) {
+          finalApiUrl = finalApiUrl.replace(/\/+$/, '') + '/api_jsonrpc.php';
+        }
+        const tlsVal = (process.env.ZABBIX_TLS_VERIFY === '1' || process.env.ZABBIX_TLS_VERIFY === 'true') ? 1 : 0;
+        return new ZabbixClient({
+          id: 'conn-env',
+          name: 'On-Premises Zabbix (Environment)',
+          frontend_url: process.env.ZABBIX_FRONTEND_URL || envUrl.replace(/\/api_jsonrpc\.php$/, ''),
+          api_url: finalApiUrl,
+          api_token: envToken.trim(),
+          timeout: process.env.ZABBIX_TIMEOUT ? parseInt(process.env.ZABBIX_TIMEOUT, 10) : 30,
+          tls_verification: tlsVal,
+          default_timezone: process.env.ZABBIX_TIMEZONE || 'UTC'
+        });
+      }
+    }
+
+    const conn = db.prepare('SELECT * FROM zabbix_connections WHERE id = ?').get(serverId) as any;
+    if (conn) {
+      if (conn.api_url?.includes('zabbix.enterprise.local') || conn.api_token?.includes('mock_secret')) {
+        return null; // Return null so demo fallback is used for unconfigured placeholder
+      }
+      return new ZabbixClient({
+        id: conn.id,
+        name: conn.name,
+        frontend_url: conn.frontend_url,
+        api_url: conn.api_url,
+        api_token: conn.api_token,
+        timeout: conn.timeout || 30,
+        tls_verification: conn.tls_verification !== undefined ? conn.tls_verification : 0,
+        default_timezone: conn.default_timezone || 'UTC'
+      });
+    }
+  }
+
+  // 2. Check environment variables first (Docker on-prem deployment convenience)
+  const envUrl = process.env.ZABBIX_URL || process.env.ZABBIX_API_URL;
+  const envToken = process.env.ZABBIX_API_TOKEN || process.env.ZABBIX_TOKEN;
+  if (envUrl && envToken && !envToken.includes('mock_secret') && !envUrl.includes('enterprise.local')) {
+    let finalApiUrl = envUrl.trim();
+    if (!finalApiUrl.endsWith('api_jsonrpc.php')) {
+      finalApiUrl = finalApiUrl.replace(/\/+$/, '') + '/api_jsonrpc.php';
+    }
+    const tlsVal = (process.env.ZABBIX_TLS_VERIFY === '1' || process.env.ZABBIX_TLS_VERIFY === 'true') ? 1 : 0;
+    return new ZabbixClient({
+      id: 'conn-env',
+      name: 'On-Premises Zabbix (Environment)',
+      frontend_url: process.env.ZABBIX_FRONTEND_URL || envUrl.replace(/\/api_jsonrpc\.php$/, ''),
+      api_url: finalApiUrl,
+      api_token: envToken.trim(),
+      timeout: process.env.ZABBIX_TIMEOUT ? parseInt(process.env.ZABBIX_TIMEOUT, 10) : 30,
+      tls_verification: tlsVal,
+      default_timezone: process.env.ZABBIX_TIMEZONE || 'UTC'
+    });
+  }
+
+  // 3. Check database connections
   try {
     const conns = db.prepare('SELECT * FROM zabbix_connections WHERE is_enabled = 1 ORDER BY is_connected DESC, last_tested_at DESC').all() as any[];
     if (!conns || conns.length === 0) return null;
 
-    // Check for a real user-configured connection (not the default placeholder with mock_secret)
+    // Check for a real user-configured connection (must not use mock secrets or enterprise.local)
     const realConn = conns.find(c => 
       c.api_token && 
       !c.api_token.includes('mock_secret') && 
       c.api_url && 
       !c.api_url.includes('zabbix.enterprise.local')
-    ) || conns.find(c => c.api_token && !c.api_token.includes('mock_secret')) || (conns.length > 0 && !conns[0].api_url.includes('zabbix.enterprise.local') ? conns[0] : null);
+    );
 
     if (!realConn) return null;
 
@@ -438,7 +534,7 @@ function getActiveZabbixClient(): ZabbixClient | null {
       api_url: realConn.api_url,
       api_token: realConn.api_token,
       timeout: realConn.timeout || 30,
-      tls_verification: realConn.tls_verification !== undefined ? realConn.tls_verification : 1,
+      tls_verification: realConn.tls_verification !== undefined ? realConn.tls_verification : 0,
       default_timezone: realConn.default_timezone || 'UTC'
     });
   } catch (e) {
@@ -515,10 +611,8 @@ function parseReportingInterval(period?: string, startDate?: string, endDate?: s
 async function fetchRealZabbixSlas(client: ZabbixClient, period?: string, startDate?: string, endDate?: string) {
   const { periodFrom, periodTo, label } = parseReportingInterval(period, startDate, endDate);
   
-  const zabbixSlas = await client.getSlas().catch(err => {
-    console.error('Zabbix sla.get error:', err.message);
-    return [];
-  });
+  // Call getSlas directly - if credentials or connectivity fail, let error bubble up
+  const zabbixSlas = await client.getSlas();
 
   const allServices = await client.getServices().catch(() => []);
   const serviceMap = new Map<string, string>();
@@ -565,8 +659,45 @@ async function fetchRealZabbixSlas(client: ZabbixClient, period?: string, startD
           status: achievedSli >= targetSli ? 'Met' : 'Breached'
         };
       });
+    } else {
+      // If neither formal SLAs nor Services exist yet in Zabbix, synthesize SLA entries from monitored hosts
+      const hosts = await client.getHosts({ limit: 25 }).catch(() => []);
+      if (hosts.length > 0) {
+        const totalSec = Math.max(1, periodTo - periodFrom);
+        const problems = await client.getProblems({ time_from: periodFrom, limit: 100 }).catch(() => []);
+        
+        return hosts.map((h: any) => {
+          let downSec = 0;
+          for (const p of problems) {
+            const pHosts = p.hosts || [];
+            if (pHosts.some((ph: any) => String(ph.hostid) === String(h.hostid))) {
+              const clock = parseInt(p.clock, 10);
+              const rClock = p.r_clock ? parseInt(p.r_clock, 10) : periodTo;
+              downSec += Math.max(0, Math.min(periodTo, rClock) - Math.max(periodFrom, clock));
+            }
+          }
+          const upSec = Math.max(0, totalSec - downSec);
+          const achievedSli = parseFloat(((upSec / totalSec) * 100).toFixed(2));
+          const targetSli = 99.9;
+          const errBudget = Math.floor((totalSec * (100 - targetSli)) / 100) - downSec;
+
+          return {
+            id: `host-${h.hostid}`,
+            name: `${h.name || h.host} Availability SLA`,
+            service_name: h.name || h.host,
+            period: label,
+            target_sli: targetSli,
+            achieved_sli: achievedSli,
+            uptime: formatDuration(upSec),
+            downtime: formatDuration(downSec),
+            excluded_downtime: '0m',
+            error_budget: errBudget < 0 ? `-${formatDuration(Math.abs(errBudget))}` : formatDuration(errBudget),
+            status: achievedSli >= targetSli ? 'Met' : 'Breached'
+          };
+        });
+      }
+      return [];
     }
-    return [];
   }
 
   const results: any[] = [];
@@ -698,9 +829,35 @@ async function fetchRealExcludedDowntimes(client: ZabbixClient) {
   return results;
 }
 
-async function fetchRealAvailability(client: ZabbixClient) {
-  const hosts = await client.getHosts({ limit: 50 }).catch(() => []);
-  const triggers = await client.getTriggers({ limit: 100 }).catch(() => []);
+async function fetchRealAvailability(client: ZabbixClient, filterOpts?: {
+  group?: string;
+  group_id?: string;
+  template?: string;
+  template_id?: string;
+  trigger?: string;
+  trigger_id?: string;
+}) {
+  const hostOpts: any = { limit: 100 };
+  if (filterOpts?.group_id && filterOpts.group_id !== 'All') {
+    hostOpts.groupids = [filterOpts.group_id];
+  }
+
+  const hosts = await client.getHosts(hostOpts).catch(() => []);
+  const hostIds = hosts.map((h: any) => String(h.hostid));
+
+  const triggerOpts: any = { limit: 150 };
+  if (filterOpts?.template_id && filterOpts.template_id !== 'All') {
+    triggerOpts.templateids = [filterOpts.template_id];
+  } else if (filterOpts?.group_id && filterOpts.group_id !== 'All') {
+    triggerOpts.groupids = [filterOpts.group_id];
+  } else if (hostIds.length > 0 && hostIds.length < 50) {
+    triggerOpts.hostids = hostIds;
+  }
+  if (filterOpts?.trigger_id && filterOpts.trigger_id !== 'All') {
+    triggerOpts.triggerids = [filterOpts.trigger_id];
+  }
+
+  const triggers = await client.getTriggers(triggerOpts).catch(() => []);
   const now = Math.floor(Date.now() / 1000);
   const thirtyDaysAgo = now - 30 * 86400;
   const problems = await client.getProblems({ time_from: thirtyDaysAgo, limit: 200 }).catch(() => []);
@@ -874,6 +1031,9 @@ async function fetchRealSlaMapping(client: ZabbixClient, slaId: string) {
 }
 
 async function fetchRealDashboardStats(client: ZabbixClient) {
+  // Verify server reachability and token validity first - bubble up errors if failing
+  await client.testConnection();
+
   const slas = await fetchRealZabbixSlas(client, 'last_30_days').catch(() => []);
   const services = await client.getServices().catch(() => []);
   const hosts = await client.getHosts({ countOutput: true }).catch(() => 0);
@@ -956,6 +1116,48 @@ app.get('/api/zabbix/connections', authenticateToken, (req, res) => {
   }
 });
 
+app.post('/api/zabbix/test-raw', authenticateToken, requirePlatformAdmin, async (req, res) => {
+  try {
+    const { frontend_url, api_url, api_token, timeout, tls_verification } = req.body;
+    if (!api_url) {
+      return res.status(400).json({ error: 'API URL is required' });
+    }
+
+    let finalApiUrl = api_url.trim();
+    if (!finalApiUrl.endsWith('api_jsonrpc.php')) {
+      finalApiUrl = finalApiUrl.replace(/\/+$/, '') + '/api_jsonrpc.php';
+    }
+
+    const tlsVal = tls_verification !== undefined ? (tls_verification ? 1 : 0) : 0;
+    const timeoutVal = timeout ? parseInt(timeout, 10) : 30;
+
+    const testClient = new ZabbixClient({
+      id: 'test-raw',
+      name: 'Test Raw Connection',
+      frontend_url: (frontend_url || api_url).trim(),
+      api_url: finalApiUrl,
+      api_token: (api_token || '').trim(),
+      timeout: timeoutVal,
+      tls_verification: tlsVal,
+      default_timezone: 'UTC'
+    });
+
+    const testRes = await testClient.testConnection();
+    return res.json({
+      success: true,
+      connected: true,
+      version: testRes.version,
+      message: `Connection successful! Detected Zabbix API version: ${testRes.version}`
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      connected: false,
+      error: `Connection test failed: ${err.message}`
+    });
+  }
+});
+
 app.post('/api/zabbix/connections', authenticateToken, requirePlatformAdmin, async (req, res) => {
   try {
     const { name, frontend_url, api_url, api_token, timeout, tls_verification, default_timezone } = req.body;
@@ -969,7 +1171,7 @@ app.post('/api/zabbix/connections', authenticateToken, requirePlatformAdmin, asy
     }
 
     const id = 'conn-' + uuidv4().substring(0, 8);
-    const tlsVal = tls_verification !== undefined ? (tls_verification ? 1 : 0) : 1;
+    const tlsVal = tls_verification !== undefined ? (tls_verification ? 1 : 0) : 0;
     const timeoutVal = timeout ? parseInt(timeout, 10) : 30;
     const tzVal = default_timezone || 'UTC';
 
@@ -993,6 +1195,7 @@ app.post('/api/zabbix/connections', authenticateToken, requirePlatformAdmin, asy
       const testRes = await tempClient.testConnection();
       isConnected = 1;
       detectedVersion = testRes.version;
+      finalApiUrl = tempClient.config.api_url;
     } catch (e: any) {
       testError = e.message;
       console.warn('Initial connection test failed during add:', e.message);
@@ -1048,6 +1251,7 @@ app.put('/api/zabbix/connections/:id', authenticateToken, requirePlatformAdmin, 
       const testRes = await client.testConnection();
       isConnected = 1;
       detectedVersion = testRes.version;
+      updatedConn.api_url = client.config.api_url;
     } catch (e: any) {
       console.warn('Test failed on connection update:', e.message);
     }
@@ -1079,9 +1283,15 @@ app.post('/api/zabbix/connections/:id/test', authenticateToken, requirePlatformA
     try {
       const testResult = await client.testConnection();
       const detectedVersion = testResult.version ? `${testResult.version} LTS` : '7.0.x';
-      db.prepare('UPDATE zabbix_connections SET is_connected = 1, detected_version = ?, last_tested_at = ? WHERE id = ?').run(
-        detectedVersion, new Date().toISOString(), id
-      );
+      if (client.config.api_url && client.config.api_url !== conn.api_url) {
+        db.prepare('UPDATE zabbix_connections SET api_url = ?, is_connected = 1, detected_version = ?, last_tested_at = ? WHERE id = ?').run(
+          client.config.api_url, detectedVersion, new Date().toISOString(), id
+        );
+      } else {
+        db.prepare('UPDATE zabbix_connections SET is_connected = 1, detected_version = ?, last_tested_at = ? WHERE id = ?').run(
+          detectedVersion, new Date().toISOString(), id
+        );
+      }
 
       logAudit((req as any).user.id, (req as any).user.username, 'ZABBIX_CONN_TESTED', `Tested Zabbix connection ${conn.name}: Success (v${testResult.version})`);
       return res.json({
@@ -1117,16 +1327,336 @@ app.delete('/api/zabbix/connections/:id', authenticateToken, requirePlatformAdmi
   }
 });
 
+// --- Zabbix Status & Health ---
+app.get('/api/zabbix/status', authenticateToken, async (req, res) => {
+  try {
+    const serverId = req.query.server_id as string;
+    const client = getActiveZabbixClient(serverId);
+
+    const envUrl = process.env.ZABBIX_URL || process.env.ZABBIX_API_URL;
+    const envToken = process.env.ZABBIX_API_TOKEN || process.env.ZABBIX_TOKEN;
+    const envAvailable = !!(envUrl && envToken && !envToken.includes('mock_secret') && !envUrl.includes('enterprise.local'));
+
+    const dbConns = db.prepare('SELECT id, name, api_url, api_token, is_connected, detected_version FROM zabbix_connections WHERE is_enabled = 1').all() as any[];
+
+    const availableServers = [
+      ...(envAvailable ? [{
+        id: 'conn-env',
+        name: 'On-Premises Zabbix (Environment)',
+        url: envUrl,
+        is_connected: 1,
+        version: 'Live (Env)',
+        is_demo: false
+      }] : []),
+      ...dbConns.map((c: any) => ({
+        id: c.id,
+        name: c.name,
+        url: c.api_url,
+        is_connected: c.is_connected,
+        version: c.detected_version,
+        is_demo: !!(c.api_url?.includes('zabbix.enterprise.local') || c.api_token?.includes('mock_secret'))
+      }))
+    ];
+
+    const activeServerId = client?.config.id || (availableServers[0]?.id || 'conn-default-1');
+
+    if (!client) {
+      const selectedMeta = availableServers.find(s => s.id === serverId) || availableServers[0];
+      return res.json({
+        mode: 'demo',
+        is_live: false,
+        name: selectedMeta?.name || 'Demo Zabbix (Unconfigured)',
+        url: selectedMeta?.url || null,
+        version: null,
+        error: null,
+        message: 'No live Zabbix connection configured. Showing demonstration metrics.',
+        active_server_id: activeServerId,
+        available_servers: availableServers
+      });
+    }
+
+    try {
+      const test = await client.testConnection();
+      return res.json({
+        mode: 'live',
+        is_live: true,
+        name: client.config.name,
+        url: client.config.api_url,
+        version: test.version,
+        error: null,
+        message: `Connected to Zabbix API (v${test.version})`,
+        active_server_id: activeServerId,
+        available_servers: availableServers
+      });
+    } catch (testErr: any) {
+      return res.json({
+        mode: 'error',
+        is_live: false,
+        name: client.config.name,
+        url: client.config.api_url,
+        version: null,
+        error: testErr.message,
+        message: `Failed to connect to ${client.config.api_url}: ${testErr.message}`,
+        active_server_id: activeServerId,
+        available_servers: availableServers
+      });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Dynamic Cascading Zabbix Filter Endpoints ---
+
+// 1. Fetch live available Host Groups
+app.get('/api/zabbix/hostgroups', authenticateToken, async (req, res) => {
+  try {
+    const serverId = req.query.server_id as string;
+    const client = getActiveZabbixClient(serverId);
+
+    if (client) {
+      try {
+        const groups = await client.getHostGroups();
+        if (groups && groups.length > 0) {
+          const formatted = groups.map((g: any) => ({
+            groupid: String(g.groupid),
+            name: g.name
+          })).sort((a: any, b: any) => a.name.localeCompare(b.name));
+          return res.json({ groups: formatted, is_live: true, server_url: client.config.api_url });
+        }
+      } catch (err: any) {
+        console.warn('Failed to fetch real hostgroups from Zabbix:', err.message);
+      }
+    }
+
+    // Demo fallback host groups
+    const demoGroups = [
+      { groupid: 'grp-1', name: 'Production / KVM Clusters' },
+      { groupid: 'grp-2', name: 'Production / Database' },
+      { groupid: 'grp-3', name: 'Production / Load Balancers' },
+      { groupid: 'grp-4', name: 'Staging / Kubernetes' }
+    ];
+    return res.json({ groups: demoGroups, is_live: false });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. Fetch live available Templates (dependent on selected Host Group)
+app.get('/api/zabbix/templates', authenticateToken, async (req, res) => {
+  try {
+    const serverId = req.query.server_id as string;
+    const groupId = req.query.group_id as string;
+    const groupName = req.query.group_name as string;
+    const client = getActiveZabbixClient(serverId);
+
+    if (client) {
+      try {
+        const tplMap = new Map<string, string>();
+
+        if (groupId && groupId !== 'All') {
+          // Fetch templates associated with hosts in this specific host group
+          const hostsInGroup = await client.getHosts({ groupids: [groupId], selectParentTemplates: ['templateid', 'name'], output: ['hostid'] }).catch(() => []);
+          for (const h of hostsInGroup) {
+            if (h.parentTemplates && Array.isArray(h.parentTemplates)) {
+              for (const pt of h.parentTemplates) {
+                tplMap.set(String(pt.templateid), pt.name);
+              }
+            }
+          }
+          const directTemplates = await client.getTemplates({ groupids: [groupId] }).catch(() => []);
+          for (const dt of directTemplates) {
+            tplMap.set(String(dt.templateid), dt.name || dt.host);
+          }
+        } else {
+          const allTpls = await client.getTemplates({ limit: 100 }).catch(() => []);
+          for (const t of allTpls) {
+            tplMap.set(String(t.templateid), t.name || t.host);
+          }
+        }
+
+        const templates = Array.from(tplMap.entries()).map(([templateid, name]) => ({ templateid, name }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        if (templates.length > 0) {
+          return res.json({ templates, is_live: true });
+        }
+      } catch (err: any) {
+        console.warn('Failed to fetch real templates from Zabbix:', err.message);
+      }
+    }
+
+    // Demo fallback templates filtered by groupName
+    const demoTemplatesByGroup: Record<string, Array<{ templateid: string; name: string }>> = {
+      'Production / KVM Clusters': [
+        { templateid: 'tpl-1', name: 'Linux OS by Zabbix agent' },
+        { templateid: 'tpl-2', name: 'ICMP Ping Template' }
+      ],
+      'Production / Database': [
+        { templateid: 'tpl-3', name: 'PostgreSQL Server Template' },
+        { templateid: 'tpl-4', name: 'Generic DB Health Check' }
+      ],
+      'Production / Load Balancers': [
+        { templateid: 'tpl-5', name: 'Nginx HTTP Service' },
+        { templateid: 'tpl-6', name: 'HAProxy Health Template' }
+      ],
+      'Staging / Kubernetes': [
+        { templateid: 'tpl-7', name: 'Kubernetes Node Template' },
+        { templateid: 'tpl-8', name: 'Docker Container Monitoring' }
+      ]
+    };
+
+    let resultTemplates = (groupName && demoTemplatesByGroup[groupName])
+      ? demoTemplatesByGroup[groupName]
+      : Object.values(demoTemplatesByGroup).flat();
+
+    const unique = Array.from(new Map(resultTemplates.map(t => [t.templateid, t])).values())
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return res.json({ templates: unique, is_live: false });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Fetch live available Triggers (dependent on selected Template)
+app.get('/api/zabbix/triggers', authenticateToken, async (req, res) => {
+  try {
+    const serverId = req.query.server_id as string;
+    const templateId = req.query.template_id as string;
+    const templateName = req.query.template_name as string;
+    const groupId = req.query.group_id as string;
+    const client = getActiveZabbixClient(serverId);
+
+    if (client) {
+      try {
+        const triggerOptions: any = { limit: 150 };
+        if (templateId && templateId !== 'All') {
+          triggerOptions.templateids = [templateId];
+        }
+        if (groupId && groupId !== 'All') {
+          triggerOptions.groupids = [groupId];
+        }
+
+        const rawTriggers = await client.getTriggers(triggerOptions);
+        const triggersMap = new Map<string, any>();
+        for (const tr of rawTriggers) {
+          triggersMap.set(String(tr.triggerid), {
+            triggerid: String(tr.triggerid),
+            description: tr.description,
+            priority: String(tr.priority || '3')
+          });
+        }
+        const formatted = Array.from(triggersMap.values()).sort((a, b) => a.description.localeCompare(b.description));
+        if (formatted.length > 0) {
+          return res.json({ triggers: formatted, is_live: true });
+        }
+      } catch (err: any) {
+        console.warn('Failed to fetch real triggers from Zabbix:', err.message);
+      }
+    }
+
+    // Demo fallback triggers filtered by templateName
+    const demoTriggersByTemplate: Record<string, Array<{ triggerid: string; description: string; priority: string }>> = {
+      'Linux OS by Zabbix agent': [
+        { triggerid: 'tr-1', description: 'Host Unavailable (ICMP Ping / Agent)', priority: '5' },
+        { triggerid: 'tr-2', description: 'High CPU utilization (> 90%)', priority: '4' },
+        { triggerid: 'tr-3', description: 'Free disk space is less than 10% on volume /', priority: '3' }
+      ],
+      'ICMP Ping Template': [
+        { triggerid: 'tr-4', description: 'ICMP Ping Packet Loss > 20%', priority: '4' }
+      ],
+      'PostgreSQL Server Template': [
+        { triggerid: 'tr-6', description: 'PostgreSQL Service Down or High Connection Saturation', priority: '5' },
+        { triggerid: 'tr-7', description: 'PostgreSQL replication lag is high (> 30s)', priority: '4' },
+        { triggerid: 'tr-8', description: 'Slow queries rate elevated (> 100/min)', priority: '3' }
+      ],
+      'Generic DB Health Check': [
+        { triggerid: 'tr-9', description: 'Database Connection Timeout (> 5s)', priority: '4' }
+      ],
+      'Nginx HTTP Service': [
+        { triggerid: 'tr-11', description: 'High HTTP 5xx Error Rate (> 2.5%)', priority: '4' },
+        { triggerid: 'tr-12', description: 'Nginx worker processes hanging', priority: '4' },
+        { triggerid: 'tr-13', description: 'SSL Certificate expiration within 14 days', priority: '2' }
+      ],
+      'HAProxy Health Template': [
+        { triggerid: 'tr-14', description: 'Backend Server Down in HAProxy Pool', priority: '4' }
+      ],
+      'Kubernetes Node Template': [
+        { triggerid: 'tr-16', description: 'KubeNodeNotReady or Disk Pressure Warning', priority: '4' },
+        { triggerid: 'tr-17', description: 'Kubelet Pod Eviction Threshold Reached', priority: '3' }
+      ],
+      'Docker Container Monitoring': [
+        { triggerid: 'tr-19', description: 'Container unhealthy status detected', priority: '4' }
+      ]
+    };
+
+    let resultTriggers = (templateName && demoTriggersByTemplate[templateName])
+      ? demoTriggersByTemplate[templateName]
+      : Object.values(demoTriggersByTemplate).flat();
+
+    const unique = Array.from(new Map(resultTriggers.map(t => [t.triggerid, t])).values())
+      .sort((a, b) => a.description.localeCompare(b.description));
+
+    return res.json({ triggers: unique, is_live: false });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Reset Database to clean state
+app.post('/api/settings/reset-database', authenticateToken, requirePlatformAdmin, (req, res) => {
+  try {
+    db.prepare('DELETE FROM zabbix_connections').run();
+    db.prepare(`
+      INSERT INTO zabbix_connections (id, name, frontend_url, api_url, api_token, timeout, tls_verification, default_timezone, is_enabled, is_connected, detected_version, last_tested_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'Not Configured', null)
+    `).run(
+      'conn-default-1',
+      'Demo Zabbix (Unconfigured)',
+      'https://zabbix.enterprise.local',
+      'https://zabbix.enterprise.local/api_jsonrpc.php',
+      'zbxtoken_mock_secret_994821',
+      30,
+      0,
+      'UTC'
+    );
+    logAudit((req as any).user.id, (req as any).user.username, 'DATABASE_RESET', 'Reset Zabbix connections database to default');
+    return res.json({ success: true, message: 'Database reset to clean state. You can now configure your live Zabbix server.' });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // --- Dashboard Stats ---
 app.get('/api/dashboard/stats', authenticateToken, async (req, res) => {
   try {
-    const client = getActiveZabbixClient();
+    const serverId = req.query.server_id as string;
+    const client = getActiveZabbixClient(serverId);
     if (client) {
       try {
         const stats = await fetchRealDashboardStats(client);
-        return res.json(stats);
+        return res.json({
+          ...stats,
+          is_live: true,
+          server_url: client.config.api_url
+        });
       } catch (err: any) {
-        console.error('Failed to fetch real dashboard stats from Zabbix, falling back:', err.message);
+        console.error('Failed to fetch real dashboard stats from Zabbix:', err.message);
+        return res.json({
+          error: `Failed to query Zabbix dashboard: ${err.message}`,
+          total_slas: 0,
+          total_services: 0,
+          slas_met: 0,
+          slas_breached: 0,
+          total_hosts: 0,
+          total_triggers: 0,
+          compliance_trend: [],
+          downtime_services: [],
+          recent_outages: [],
+          is_live: true,
+          server_url: client.config.api_url
+        });
       }
     }
 
@@ -1156,7 +1686,8 @@ app.get('/api/dashboard/stats', authenticateToken, async (req, res) => {
         { id: 'out-1', service: 'Keycloak & LDAP Auth', trigger: 'LDAP Server Unresponsive', duration: '45m', severity: 'High', time: '2 hours ago' },
         { id: 'out-2', service: 'FinTech Payment Engine', trigger: 'Payment Gateway Timeout > 5000ms', duration: '40m', severity: 'Disaster', time: 'Yesterday' },
         { id: 'out-3', service: 'Frontend Web Tier', trigger: 'High HTTP 5xx Error Rate', duration: '22m', severity: 'Average', time: '3 days ago' }
-      ]
+      ],
+      is_live: false
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -1172,16 +1703,22 @@ const MOCK_EXCLUDED_DOWNTIMES = [
 
 app.get('/api/slas', authenticateToken, async (req, res) => {
   try {
-    const { search, status, period, start_date, end_date } = req.query;
-    const client = getActiveZabbixClient();
+    const { search, status, period, start_date, end_date, server_id } = req.query;
+    const client = getActiveZabbixClient(server_id as string);
     
     let results: any[] = [];
+    let isLive = false;
+    let zabbixError: string | null = null;
+
     if (client) {
       try {
         results = await fetchRealZabbixSlas(client, period as string, start_date as string, end_date as string);
+        isLive = true;
       } catch (err: any) {
-        console.error('Failed to fetch real SLAs from Zabbix, falling back:', err.message);
-        results = [...MOCK_SLAS];
+        console.error('Failed to fetch real SLAs from Zabbix:', err.message);
+        zabbixError = `Failed to query Zabbix at ${client.config.api_url}: ${err.message}`;
+        results = [];
+        isLive = true;
       }
     } else {
       results = [...MOCK_SLAS];
@@ -1195,7 +1732,12 @@ app.get('/api/slas', authenticateToken, async (req, res) => {
       results = results.filter(s => s.status === status);
     }
 
-    return res.json({ slas: results });
+    return res.json({
+      slas: results,
+      is_live: isLive,
+      error: zabbixError,
+      server_url: client?.config.api_url
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -1203,16 +1745,22 @@ app.get('/api/slas', authenticateToken, async (req, res) => {
 
 app.get('/api/excluded-downtimes', authenticateToken, async (req, res) => {
   try {
-    const { search } = req.query;
-    const client = getActiveZabbixClient();
+    const { search, server_id } = req.query;
+    const client = getActiveZabbixClient(server_id as string);
 
     let results: any[] = [];
+    let isLive = false;
+    let zabbixError: string | null = null;
+
     if (client) {
       try {
         results = await fetchRealExcludedDowntimes(client);
+        isLive = true;
       } catch (err: any) {
-        console.error('Failed to fetch real excluded downtimes from Zabbix, falling back:', err.message);
-        results = [...MOCK_EXCLUDED_DOWNTIMES];
+        console.error('Failed to fetch real excluded downtimes from Zabbix:', err.message);
+        zabbixError = err.message;
+        results = [];
+        isLive = true;
       }
     } else {
       results = [...MOCK_EXCLUDED_DOWNTIMES];
@@ -1222,7 +1770,11 @@ app.get('/api/excluded-downtimes', authenticateToken, async (req, res) => {
       const q = (search as string).toLowerCase();
       results = results.filter(e => (e.sla_name && e.sla_name.toLowerCase().includes(q)) || (e.reason && e.reason.toLowerCase().includes(q)) || (e.service_name && e.service_name.toLowerCase().includes(q)));
     }
-    return res.json({ excluded_downtimes: results });
+    return res.json({
+      excluded_downtimes: results,
+      is_live: isLive,
+      error: zabbixError
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -1232,16 +1784,20 @@ app.get('/api/excluded-downtimes', authenticateToken, async (req, res) => {
 app.get('/api/slas/:id/mapping', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
-    const client = getActiveZabbixClient();
+    const serverId = req.query.server_id as string;
+    const client = getActiveZabbixClient(serverId);
 
     if (client) {
       try {
         const mappingRes = await fetchRealSlaMapping(client, id);
         if (mappingRes) {
-          return res.json(mappingRes);
+          return res.json({
+            ...mappingRes,
+            is_live: true
+          });
         }
       } catch (err: any) {
-        console.error('Failed to fetch real SLA mapping, falling back:', err.message);
+        console.error('Failed to fetch real SLA mapping:', err.message);
       }
     }
 
@@ -1249,6 +1805,7 @@ app.get('/api/slas/:id/mapping', authenticateToken, async (req, res) => {
     return res.json({
       sla: MOCK_SLAS.find(s => s.id === id) || MOCK_SLAS[0],
       source_mapping: mapping,
+      is_live: false,
       tree: {
         name: mapping.sla_name,
         type: 'SLA Definition',
@@ -1292,22 +1849,31 @@ app.get('/api/slas/:id/mapping', authenticateToken, async (req, res) => {
 // --- Availability Reports ---
 app.get('/api/availability', authenticateToken, async (req, res) => {
   try {
-    const { search, group, template, trigger, severity } = req.query;
-    const client = getActiveZabbixClient();
+    const { search, group, group_id, template, template_id, trigger, trigger_id, severity, server_id } = req.query;
+    const client = getActiveZabbixClient(server_id as string);
 
     let results: any[] = [];
+    let isLive = false;
+    let zabbixError: string | null = null;
+
     if (client) {
       try {
-        results = await fetchRealAvailability(client);
+        results = await fetchRealAvailability(client, {
+          group: group as string,
+          group_id: group_id as string,
+          template: template as string,
+          template_id: template_id as string,
+          trigger: trigger as string,
+          trigger_id: trigger_id as string
+        });
+        isLive = true;
       } catch (err: any) {
-        console.error('Failed to fetch real availability from Zabbix, falling back:', err.message);
-        results = [...MOCK_AVAILABILITY];
+        console.error('Failed to fetch real availability from Zabbix:', err.message);
+        zabbixError = `Failed to query Zabbix availability: ${err.message}`;
+        results = [];
+        isLive = true;
       }
     } else {
-      results = [...MOCK_AVAILABILITY];
-    }
-
-    if (results.length === 0 && !client) {
       results = [...MOCK_AVAILABILITY];
     }
 
@@ -1343,7 +1909,10 @@ app.get('/api/availability', authenticateToken, async (req, res) => {
         groups: allGroups, 
         templates: allTemplates, 
         triggers: allTriggers 
-      }
+      },
+      is_live: isLive,
+      error: zabbixError,
+      server_url: client?.config.api_url
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -1392,12 +1961,42 @@ app.put('/api/settings', authenticateToken, requirePlatformAdmin, (req, res) => 
 // --- Exports ---
 app.get('/api/export/excel', authenticateToken, async (req, res) => {
   try {
-    const { type } = req.query;
+    const { type, server_id, search, group, group_id, template, template_id, trigger, trigger_id, severity, status, period, start_date, end_date } = req.query;
     const wb = XLSX.utils.book_new();
-    const client = getActiveZabbixClient();
+    const client = getActiveZabbixClient(server_id as string);
 
     if (type === 'availability') {
-      const availData = client ? await fetchRealAvailability(client).catch(() => MOCK_AVAILABILITY) : MOCK_AVAILABILITY;
+      let availData = client ? await fetchRealAvailability(client, {
+        group: group as string,
+        group_id: group_id as string,
+        template: template as string,
+        template_id: template_id as string,
+        trigger: trigger as string,
+        trigger_id: trigger_id as string
+      }).catch(() => MOCK_AVAILABILITY) : [...MOCK_AVAILABILITY];
+
+      if (search) {
+        const q = String(search).toLowerCase();
+        availData = availData.filter((a: any) => 
+          (a.host && a.host.toLowerCase().includes(q)) || 
+          (a.trigger && a.trigger.toLowerCase().includes(q)) || 
+          (a.group && a.group.toLowerCase().includes(q)) || 
+          (a.template && a.template.toLowerCase().includes(q))
+        );
+      }
+      if (group && group !== 'All') {
+        availData = availData.filter((a: any) => a.group === group);
+      }
+      if (template && template !== 'All') {
+        availData = availData.filter((a: any) => a.template === template);
+      }
+      if (trigger && trigger !== 'All') {
+        availData = availData.filter((a: any) => a.trigger === trigger);
+      }
+      if (severity && severity !== 'All') {
+        availData = availData.filter((a: any) => a.severity === severity);
+      }
+
       const wsData = availData.map(a => ({
         'Host Group': a.group,
         'Template': a.template,
@@ -1416,7 +2015,12 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
       const ws = XLSX.utils.json_to_sheet(wsData);
       XLSX.utils.book_append_sheet(wb, ws, 'Availability Report');
     } else if (type === 'excluded_downtimes') {
-      const exclData = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : MOCK_EXCLUDED_DOWNTIMES;
+      let exclData = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : [...MOCK_EXCLUDED_DOWNTIMES];
+      if (search) {
+        const q = String(search).toLowerCase();
+        exclData = exclData.filter((e: any) => (e.sla_name && e.sla_name.toLowerCase().includes(q)) || (e.reason && e.reason.toLowerCase().includes(q)) || (e.service_name && e.service_name.toLowerCase().includes(q)));
+      }
+
       const wsData = exclData.map(e => ({
         'SLA Name': e.sla_name,
         'Service Name': e.service_name,
@@ -1429,7 +2033,15 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
       const ws = XLSX.utils.json_to_sheet(wsData);
       XLSX.utils.book_append_sheet(wb, ws, 'Excluded Downtimes');
     } else {
-      const slasData = client ? await fetchRealZabbixSlas(client).catch(() => MOCK_SLAS) : MOCK_SLAS;
+      let slasData = client ? await fetchRealZabbixSlas(client, period as string, start_date as string, end_date as string).catch(() => MOCK_SLAS) : [...MOCK_SLAS];
+      if (search) {
+        const q = String(search).toLowerCase();
+        slasData = slasData.filter((s: any) => (s.name && s.name.toLowerCase().includes(q)) || (s.service_name && s.service_name.toLowerCase().includes(q)));
+      }
+      if (status && status !== 'All') {
+        slasData = slasData.filter((s: any) => s.status === status);
+      }
+
       const wsData = slasData.map(s => ({
         'SLA Name': s.name,
         'Service Name': s.service_name,
@@ -1459,16 +2071,61 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
 
 app.get('/api/export/csv', authenticateToken, async (req, res) => {
   try {
-    const { type } = req.query;
-    const client = getActiveZabbixClient();
+    const { type, server_id, search, group, group_id, template, template_id, trigger, trigger_id, severity, status, period, start_date, end_date } = req.query;
+    const client = getActiveZabbixClient(server_id as string);
     let data: any[] = [];
+
     if (type === 'availability') {
-      data = client ? await fetchRealAvailability(client).catch(() => MOCK_AVAILABILITY) : MOCK_AVAILABILITY;
+      let availData = client ? await fetchRealAvailability(client, {
+        group: group as string,
+        group_id: group_id as string,
+        template: template as string,
+        template_id: template_id as string,
+        trigger: trigger as string,
+        trigger_id: trigger_id as string
+      }).catch(() => MOCK_AVAILABILITY) : [...MOCK_AVAILABILITY];
+
+      if (search) {
+        const q = String(search).toLowerCase();
+        availData = availData.filter((a: any) => 
+          (a.host && a.host.toLowerCase().includes(q)) || 
+          (a.trigger && a.trigger.toLowerCase().includes(q)) || 
+          (a.group && a.group.toLowerCase().includes(q)) || 
+          (a.template && a.template.toLowerCase().includes(q))
+        );
+      }
+      if (group && group !== 'All') {
+        availData = availData.filter((a: any) => a.group === group);
+      }
+      if (template && template !== 'All') {
+        availData = availData.filter((a: any) => a.template === template);
+      }
+      if (trigger && trigger !== 'All') {
+        availData = availData.filter((a: any) => a.trigger === trigger);
+      }
+      if (severity && severity !== 'All') {
+        availData = availData.filter((a: any) => a.severity === severity);
+      }
+      data = availData;
     } else if (type === 'excluded_downtimes') {
-      data = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : MOCK_EXCLUDED_DOWNTIMES;
+      let exclData = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : [...MOCK_EXCLUDED_DOWNTIMES];
+      if (search) {
+        const q = String(search).toLowerCase();
+        exclData = exclData.filter((e: any) => (e.sla_name && e.sla_name.toLowerCase().includes(q)) || (e.reason && e.reason.toLowerCase().includes(q)) || (e.service_name && e.service_name.toLowerCase().includes(q)));
+      }
+      data = exclData;
     } else {
-      data = client ? await fetchRealZabbixSlas(client).catch(() => MOCK_SLAS) : MOCK_SLAS;
+      let slasData = client ? await fetchRealZabbixSlas(client, period as string, start_date as string, end_date as string).catch(() => MOCK_SLAS) : [...MOCK_SLAS];
+      if (search) {
+        const q = String(search).toLowerCase();
+        slasData = slasData.filter((s: any) => (s.name && s.name.toLowerCase().includes(q)) || (s.service_name && s.service_name.toLowerCase().includes(q)));
+      }
+      if (status && status !== 'All') {
+        slasData = slasData.filter((s: any) => s.status === status);
+      }
+      data = slasData;
     }
+
     const json2csvParser = new Parser();
     const csv = json2csvParser.parse(data);
 

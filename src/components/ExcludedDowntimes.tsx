@@ -2,7 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Calendar, Search, Download, Clock, ShieldAlert } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
-export const ExcludedDowntimes: React.FC = () => {
+interface ExcludedDowntimesProps {
+  selectedServerId?: string;
+}
+
+export const ExcludedDowntimes: React.FC<ExcludedDowntimesProps> = ({ selectedServerId }) => {
   const [downtimes, setDowntimes] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -11,6 +15,7 @@ export const ExcludedDowntimes: React.FC = () => {
     try {
       const params = new URLSearchParams();
       if (search) params.append('search', search);
+      if (selectedServerId) params.append('server_id', selectedServerId);
 
       const data = await apiFetch(`/api/excluded-downtimes?${params.toString()}`);
       setDowntimes(data.excluded_downtimes);
@@ -23,11 +28,15 @@ export const ExcludedDowntimes: React.FC = () => {
 
   useEffect(() => {
     fetchDowntimes();
-  }, [search]);
+  }, [search, selectedServerId]);
 
   const handleExportExcel = () => {
     const token = localStorage.getItem('sla_token');
-    window.open(`/api/export/excel?type=excluded_downtimes&token=${token}`, '_blank');
+    const params = new URLSearchParams();
+    params.append('type', 'excluded_downtimes');
+    params.append('token', token || '');
+    if (selectedServerId) params.append('server_id', selectedServerId);
+    window.open(`/api/export/excel?${params.toString()}`, '_blank');
   };
 
   const handleExportCsv = () => {

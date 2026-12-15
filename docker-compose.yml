@@ -9,6 +9,11 @@ services:
       - "3000:3000"
     environment:
       - NODE_ENV=production
+      # Direct On-Premises Zabbix Server Configuration (Optional)
+      # Uncomment and fill to connect directly without UI setup:
+      # - ZABBIX_URL=https://your-zabbix-server.local/api_jsonrpc.php
+      # - ZABBIX_API_TOKEN=your_zabbix_api_token
+      # - ZABBIX_TLS_VERIFY=0
     volumes:
       - sla_data:/app/data
 
