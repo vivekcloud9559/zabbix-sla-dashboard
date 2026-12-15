@@ -1,0 +1,6 @@
+{
+  "name": "SLA Insights",
+  "description": "Zabbix SLA & Availability Reporting Platform",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

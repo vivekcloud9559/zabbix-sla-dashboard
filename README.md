@@ -1,11 +1,30 @@
-<div align="center">
+# SLA Insights - Zabbix SLA & Availability Reporting Platform
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+SLA Insights is a modern, lightweight, full-stack enterprise platform that integrates with Zabbix (7.0 LTS and compatible versions) via its native JSON-RPC API to provide centralized SLA reporting, availability analytics, and SLA source-of-truth mapping.
 
-  <h1>Built with AI Studio</h2>
+## Key Features
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Centralized SLA Reporting**: Track SLO targets vs achieved SLIs, uptime, downtime, excluded downtimes, and error budgets.
+- **SLA Source-of-Truth Mapping**: Resolve end-to-end monitoring topology: SLA → Service → Child Services → Problem Tags → Triggers → Items → Hosts.
+- **Availability Reporting**: Reconstruct host and trigger availability percentage with horizontal progress bars and expandable outage details.
+- **Report Exports**: Download comprehensive reports in Excel (.xlsx) and CSV formats.
+- **Local Authentication & Role-Based Access**: Platform Admin and Admin roles with secure password hashing and first-login password change enforcement.
+- **Zabbix API Integration**: Connect to multiple Zabbix servers with connection testing and token authentication.
+- **Audit Logging**: Immutable security event trail.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Deployment via Docker Compose
 
-</div>
+1. Clone or copy the repository to your Ubuntu VM.
+2. Run the application stack using Docker Compose:
+
+```bash
+docker compose up -d --build
+```
+
+3. Access the platform in your browser at `http://<your-vm-ip>:3000`.
+
+## Default First-Login Credentials
+
+- **Username**: `admin`
+- **Password**: `Admin@123`
+- **Role**: Platform Admin (Forces password change on first login)

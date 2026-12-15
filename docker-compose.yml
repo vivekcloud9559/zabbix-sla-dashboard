@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  sla-insights:
+    build: .
+    container_name: sla-insights-app
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+    volumes:
+      - sla_data:/app/data
+
+volumes:
+  sla_data:
