@@ -13,7 +13,7 @@ import cors from 'cors';
 import * as XLSX from 'xlsx';
 import { Parser } from 'json2csv';
 import { JsonDatabase } from './src/database.ts';
-import { ZabbixClient, formatDuration, timeAgo } from './src/zabbixClient.ts';
+import { ZabbixClient, formatDuration, formatDurationDHMS, timeAgo } from './src/zabbixClient.ts';
 
 // Automatically allow internal / self-signed TLS certificates common on on-premises Zabbix setups
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
@@ -772,96 +772,252 @@ async function fetchRealExcludedDowntimes(client: ZabbixClient) {
   return results;
 }
 
-async function fetchRealAvailability(client: ZabbixClient, filterOpts?: {
-  group?: string;
-  group_id?: string;
-  host?: string;
-  host_id?: string;
-  template?: string;
-  template_id?: string;
-  trigger?: string;
-  trigger_id?: string;
-  severity?: string;
-  period?: string;
-  start_date?: string;
-  end_date?: string;
-}) {
-  const { periodFrom, periodTo, label: periodLabel } = parseReportingInterval(
-    filterOpts?.period,
-    filterOpts?.start_date,
-    filterOpts?.end_date
-  );
-  const totalPeriodSeconds = Math.max(1, periodTo - periodFrom);
-  const now = Math.floor(Date.now() / 1000);
+/**
+ * Validate and resolve an IANA timezone string, defaulting to UTC if missing or invalid.
+ */
+function resolveReportTimezone(client?: ZabbixClient | null): string {
+  const candidates: Array<string | undefined> = [client?.config?.default_timezone];
+  try {
+    const row = db.prepare('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>;
+    const tzSetting = row.find(r => r.key === 'default_timezone')?.value;
+    if (tzSetting) candidates.push(tzSetting);
+  } catch {
+    // ignore
+  }
+  for (const tz of candidates) {
+    if (!tz || typeof tz !== 'string') continue;
+    const trimmed = tz.trim();
+    if (!trimmed) continue;
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+      return trimmed;
+    } catch {
+      // invalid timezone -> try next / fallback UTC
+    }
+  }
+  return 'UTC';
+}
 
-  const hasSpecificGroup = !!(filterOpts?.group_id && filterOpts.group_id !== 'All');
-  const hasSpecificHost = !!(filterOpts?.host_id && filterOpts.host_id !== 'All');
-  const hasSpecificTemplate = !!(filterOpts?.template_id && filterOpts.template_id !== 'All');
-  const hasSpecificTrigger = !!(filterOpts?.trigger_id && filterOpts.trigger_id !== 'All');
+/**
+ * Convert wall-clock calendar date/time in an IANA timezone to Unix epoch seconds.
+ */
+function wallTimeToUnixSeconds(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timeZone: string
+): number {
+  const utcGuessMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  });
 
-  // 1. Fetch ALL hosts matching selected Host or Host Group (no tiny limit that hides hosts)
-  const hostOpts: any = {};
-  if (hasSpecificHost) {
-    hostOpts.hostids = [String(filterOpts!.host_id)];
-  } else if (hasSpecificGroup) {
-    hostOpts.groupids = [String(filterOpts!.group_id)];
-  } else {
-    // Only cap global unfiltered view so huge instances stay responsive
-    hostOpts.limit = 250;
+  const getOffsetMs = (ms: number) => {
+    const parts = fmt.formatToParts(new Date(ms));
+    const map: Record<string, number> = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = parseInt(p.value, 10);
+    }
+    const h = map.hour === 24 ? 0 : map.hour;
+    const asUtcMs = Date.UTC(map.year, map.month - 1, map.day, h, map.minute, map.second);
+    return asUtcMs - ms;
+  };
+
+  const offset1 = getOffsetMs(utcGuessMs);
+  const refinedMs = utcGuessMs - offset1;
+  const offset2 = getOffsetMs(refinedMs);
+  return Math.floor((utcGuessMs - offset2) / 1000);
+}
+
+/**
+ * Parse inclusive YYYY-MM-DD calendar date range in the configured Zabbix server timezone:
+ * date_from -> 00:00:00, date_to -> 23:59:59. Validates date_to >= date_from.
+ */
+function parseAvailabilityDateRange(
+  dateFromRaw?: string,
+  dateToRaw?: string,
+  timeZone: string = 'UTC'
+): { dateFrom: string; dateTo: string; tsFrom: number; tsTo: number; periodSeconds: number; timezone: string } {
+  const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+  const dateFrom = (dateFromRaw || '').trim();
+  const dateTo = (dateToRaw || '').trim();
+
+  if (!dateRegex.test(dateFrom) || !dateRegex.test(dateTo)) {
+    const err: any = new Error('Both date_from and date_to are required in YYYY-MM-DD format.');
+    err.statusCode = 400;
+    throw err;
   }
 
-  let hosts = await client.getHosts(hostOpts);
-  if (!Array.isArray(hosts) || hosts.length === 0) {
-    return [];
+  const [y1, m1, d1] = dateFrom.split('-').map(Number);
+  const [y2, m2, d2] = dateTo.split('-').map(Number);
+
+  const check1 = new Date(Date.UTC(y1, m1 - 1, d1));
+  const check2 = new Date(Date.UTC(y2, m2 - 1, d2));
+  if (
+    check1.getUTCFullYear() !== y1 || check1.getUTCMonth() !== m1 - 1 || check1.getUTCDate() !== d1 ||
+    check2.getUTCFullYear() !== y2 || check2.getUTCMonth() !== m2 - 1 || check2.getUTCDate() !== d2
+  ) {
+    const err: any = new Error('Invalid calendar date provided for date_from or date_to.');
+    err.statusCode = 400;
+    throw err;
   }
 
-  // If a specific template is selected, keep only hosts that actually have that template attached
-  if (hasSpecificTemplate) {
-    const targetTplId = String(filterOpts!.template_id);
-    hosts = hosts.filter((h: any) =>
-      Array.isArray(h.parentTemplates) &&
-      h.parentTemplates.some((pt: any) => String(pt.templateid) === targetTplId)
-    );
-    if (hosts.length === 0) {
-      return [];
+  if (dateTo < dateFrom) {
+    const err: any = new Error('date_to must be on or after date_from.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const tsFrom = wallTimeToUnixSeconds(y1, m1, d1, 0, 0, 0, timeZone);
+  const tsTo = wallTimeToUnixSeconds(y2, m2, d2, 23, 59, 59, timeZone);
+  const periodSeconds = Math.max(1, tsTo - tsFrom);
+
+  return { dateFrom, dateTo, tsFrom, tsTo, periodSeconds, timezone: timeZone };
+}
+
+/**
+ * Concurrency-limited async mapper for parallel Zabbix RPC calls without overloading the server.
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let idx = 0;
+
+  async function worker() {
+    while (idx < items.length) {
+      const current = idx++;
+      results[current] = await fn(items[current]);
     }
   }
 
+  const workers = Array.from({ length: Math.min(concurrency, Math.max(1, items.length)) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+interface AvailabilityReportParams {
+  groupid: string;
+  groupName?: string;
+  date_from: string;
+  date_to: string;
+  templateid?: string;
+  templateName?: string;
+  triggerid?: string;
+  hostid?: string;
+  search?: string;
+  severity?: string;
+}
+
+/**
+ * Core Availability Report Engine (Single Source of Truth for /api/availability/report, /api/availability, Excel & CSV exports)
+ * - Uses Zabbix host.get (monitored_hosts: true) + trigger.get (active, monitored, non-dependent)
+ * - Supports templateid scoping + triggerid child-trigger lookup with description wildcard fallback
+ * - Performs two Zabbix event.get calls (initial state before ts_from, and window events ts_from..ts_to limit 100,000)
+ * - Propagates Zabbix API failures rather than silently reporting 100% healthy
+ * - Formats durations in days/hours/minutes/seconds, 4-decimal percentages, sorted by trigger description then host name
+ */
+async function computeAvailabilityReport(client: ZabbixClient, params: AvailabilityReportParams) {
+  const groupid = (params.groupid || '').trim();
+  if (!groupid || groupid === 'All') {
+    const err: any = new Error('groupid is required to generate an availability report.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const timeZone = resolveReportTimezone(client);
+  const { dateFrom, dateTo, tsFrom, tsTo, periodSeconds, timezone } = parseAvailabilityDateRange(
+    params.date_from,
+    params.date_to,
+    timeZone
+  );
+  const periodLabel = `${dateFrom} to ${dateTo} (${timezone})`;
+
+  const hasTemplate = !!(params.templateid && params.templateid !== 'All');
+  const hasTrigger = !!(params.triggerid && params.triggerid !== 'All');
+  const hasHost = !!(params.hostid && params.hostid !== 'All');
+
+  // 1. Fetch monitored hosts in the selected Zabbix host group (handles multi-group hosts cleanly)
+  const hostOpts: any = {
+    groupids: [groupid],
+    monitored_hosts: true
+  };
+  if (hasHost) {
+    hostOpts.hostids = [String(params.hostid)];
+  }
+  const hosts = await client.getHosts(hostOpts);
+
+  if (!Array.isArray(hosts) || hosts.length === 0) {
+    return {
+      rows: [],
+      hosts: [],
+      summary: {
+        total_rows: 0,
+        total_hosts: 0,
+        avg_ok_percent: 100,
+        avg_problem_percent: 0,
+        total_problems: 0,
+        timezone,
+        date_from: dateFrom,
+        date_to: dateTo,
+        ts_from: tsFrom,
+        ts_to: tsTo,
+        period_seconds: periodSeconds
+      }
+    };
+  }
+
   const hostMap = new Map<string, any>();
-  const targetHostIds: string[] = [];
-  const relevantTemplateMap = new Map<string, string>(); // templateid -> templateName
+  const hostIds: string[] = [];
+  const linkedTemplateMap = new Map<string, string>(); // templateid -> templateName
 
   for (const h of hosts) {
     const hid = String(h.hostid);
     hostMap.set(hid, h);
-    targetHostIds.push(hid);
+    hostIds.push(hid);
     if (Array.isArray(h.parentTemplates)) {
       for (const pt of h.parentTemplates) {
-        relevantTemplateMap.set(String(pt.templateid), pt.name || pt.host || `Template #${pt.templateid}`);
+        linkedTemplateMap.set(String(pt.templateid), pt.name || pt.host || `Template #${pt.templateid}`);
       }
     }
   }
 
-  // 2. Build authoritative Template -> Trigger / DiscoveryRule / Prototype ownership maps
-  const templateIdsToInspect = hasSpecificTemplate
-    ? [String(filterOpts!.template_id)]
-    : Array.from(relevantTemplateMap.keys());
+  // 2. Build template trigger & discovery rule ownership maps for accurate template filtering & labeling
+  const templateIdsForLookup = hasTemplate
+    ? [String(params.templateid)]
+    : Array.from(linkedTemplateMap.keys());
 
   const templateTriggerToTemplate = new Map<string, { templateid: string; templateName: string; description: string }>();
   const templateDruleToTemplate = new Map<string, { templateid: string; templateName: string }>();
-  const templateProtoById = new Map<string, { templateid: string; templateName: string; description: string; druleId: string }>();
 
-  if (templateIdsToInspect.length > 0) {
-    const [tplTriggers, tplDrules, tplProtos] = await Promise.all([
-      client.getTemplateTriggers(templateIdsToInspect).catch(() => []),
-      client.getDiscoveryRules({ templateids: templateIdsToInspect }).catch(() => []),
-      client.getTriggerPrototypes({ templateids: templateIdsToInspect }).catch(() => [])
+  if (templateIdsForLookup.length > 0) {
+    const [tplTriggers, tplDrules] = await Promise.all([
+      client.getTemplateTriggers(templateIdsForLookup).catch(() => []),
+      client.getDiscoveryRules({ templateids: templateIdsForLookup }).catch(() => [])
     ]);
 
     for (const tt of tplTriggers) {
-      const ownerHost = Array.isArray(tt.hosts) && tt.hosts[0] ? tt.hosts[0] : null;
-      const tid = ownerHost ? String(ownerHost.hostid) : (hasSpecificTemplate ? String(filterOpts!.template_id) : '');
-      const tname = (ownerHost && (ownerHost.name || ownerHost.host)) || relevantTemplateMap.get(tid) || filterOpts?.template || 'Linked Template';
+      const ownerHost =
+        (Array.isArray(tt.hosts) ? tt.hosts.find((h: any) => linkedTemplateMap.has(String(h.hostid))) : null) ||
+        (Array.isArray(tt.hosts) ? tt.hosts[0] : null);
+      const tid = ownerHost ? String(ownerHost.hostid) : (hasTemplate ? String(params.templateid) : '');
+      const tname =
+        (ownerHost && (ownerHost.name || ownerHost.host)) ||
+        linkedTemplateMap.get(tid) ||
+        params.templateName ||
+        'Linked Template';
       if (tid) {
         templateTriggerToTemplate.set(String(tt.triggerid), {
           templateid: tid,
@@ -873,7 +1029,7 @@ async function fetchRealAvailability(client: ZabbixClient, filterOpts?: {
 
     for (const dr of tplDrules) {
       const tid = String(dr.hostid || '');
-      const tname = relevantTemplateMap.get(tid) || filterOpts?.template || 'Linked Template';
+      const tname = linkedTemplateMap.get(tid) || params.templateName || 'Linked Template';
       if (tid) {
         templateDruleToTemplate.set(String(dr.itemid), {
           templateid: tid,
@@ -881,317 +1037,377 @@ async function fetchRealAvailability(client: ZabbixClient, filterOpts?: {
         });
       }
     }
+  }
 
-    for (const tp of tplProtos) {
-      const ownerHost = Array.isArray(tp.hosts) && tp.hosts[0] ? tp.hosts[0] : null;
-      const tid = ownerHost ? String(ownerHost.hostid) : (hasSpecificTemplate ? String(filterOpts!.template_id) : '');
-      const tname = (ownerHost && (ownerHost.name || ownerHost.host)) || relevantTemplateMap.get(tid) || filterOpts?.template || 'Linked Template';
-      const druleId = tp.discoveryRule?.itemid ? String(tp.discoveryRule.itemid) : '';
-      templateProtoById.set(String(tp.triggerid), {
-        templateid: tid,
-        templateName: tname,
-        description: tp.description || '',
-        druleId
+  // 3. Retrieve active, monitored, non-dependent host-level triggers for the selected hosts
+  const baseTriggerParams: any = {
+    hostids: hostIds,
+    monitored: true,
+    active: true,
+    skipDependent: true,
+    expandDescription: true,
+    selectHosts: ['hostid', 'host', 'name'],
+    selectDiscoveryRule: ['itemid', 'name', 'templateid'],
+    selectItems: undefined,
+    selectTags: undefined,
+    expandExpression: undefined,
+    output: ['triggerid', 'description', 'priority', 'status', 'value', 'lastchange', 'templateid', 'flags']
+  };
+
+  let rawTriggers: any[] = [];
+
+  if (hasTrigger) {
+    const selectedTriggerId = String(params.triggerid);
+
+    // Step 3a: First try to retrieve child triggers directly by templateid = selectedTriggerId
+    let childTriggers = await client.getTriggers({
+      ...baseTriggerParams,
+      filter: { templateid: [selectedTriggerId] }
+    });
+
+    // Also accept if the caller passed a direct host triggerid
+    if (childTriggers.length === 0) {
+      const directHostTrigger = await client.getTriggers({
+        ...baseTriggerParams,
+        triggerids: [selectedTriggerId]
       });
-    }
-  }
-
-  // 3. Fetch monitored triggers for ALL target hosts (chunked if large, NO artificial 150-row cutoff when filtered)
-  const isPrototypeTriggerFilter = hasSpecificTrigger && String(filterOpts!.trigger_id).startsWith('proto:');
-  const targetProtoId = isPrototypeTriggerFilter ? String(filterOpts!.trigger_id).slice('proto:'.length) : '';
-
-  const allHostTriggers: any[] = [];
-  const hostChunkSize = 100;
-  for (let i = 0; i < targetHostIds.length; i += hostChunkSize) {
-    const chunk = targetHostIds.slice(i, i + hostChunkSize);
-    const triggerOpts: any = {
-      hostids: chunk,
-      selectDiscoveryRule: ['itemid', 'name', 'templateid'],
-      expandDescription: true,
-      monitored: true
-    };
-    if (!hasSpecificGroup && !hasSpecificHost && !hasSpecificTemplate && !hasSpecificTrigger) {
-      triggerOpts.limit = 500;
+      childTriggers = directHostTrigger;
     }
 
-    let chunkTriggers: any[] = [];
-    if (isPrototypeTriggerFilter) {
-      // Try Zabbix 7.0 selectDiscoveryData first for exact prototype tracing; fall back gracefully on 6.x
-      try {
-        chunkTriggers = await client.getTriggers({
-          ...triggerOpts,
-          selectDiscoveryData: ['parent_triggerid']
+    // Step 3b: Fallback - fetch the template trigger's description and search host triggers by description with wildcard matching
+    if (childTriggers.length === 0) {
+      const tplTriggerRes = await client.call('trigger.get', {
+        triggerids: [selectedTriggerId],
+        output: ['triggerid', 'description']
+      });
+      const tplDescription = Array.isArray(tplTriggerRes) && tplTriggerRes[0]?.description
+        ? String(tplTriggerRes[0].description)
+        : '';
+
+      if (tplDescription) {
+        // First try wildcard search with the template description directly
+        let searched = await client.getTriggers({
+          ...baseTriggerParams,
+          search: { description: tplDescription },
+          searchWildcardsEnabled: true
         });
-      } catch {
-        chunkTriggers = await client.getTriggers(triggerOpts).catch(() => []);
+
+        // If macros like {HOST.NAME} or {$MACRO} prevented direct wildcard match, convert macros to '*' wildcards
+        if (searched.length === 0 && /\{[^}]+\}/.test(tplDescription)) {
+          const wildcardPattern = tplDescription
+            .replace(/\{[^}]+\}/g, '*')
+            .replace(/\*+/g, '*')
+            .trim();
+          if (wildcardPattern && wildcardPattern !== '*') {
+            searched = await client.getTriggers({
+              ...baseTriggerParams,
+              search: { description: wildcardPattern },
+              searchWildcardsEnabled: true
+            });
+          }
+        }
+        childTriggers = searched;
       }
+    }
+
+    rawTriggers = childTriggers;
+  } else {
+    // No specific trigger selected: fetch active, monitored, non-dependent triggers for all hosts in group
+    rawTriggers = await client.getTriggers(baseTriggerParams);
+  }
+
+  // If templateid was selected, strictly restrict to triggers belonging to that template
+  if (hasTemplate) {
+    const targetTplId = String(params.templateid);
+    // Filter hosts linked to this template (or triggers whose templateid / discoveryRule maps to this template)
+    const filteredByTemplate = rawTriggers.filter((tr: any) => {
+      const parentTplTriggerId = tr.templateid ? String(tr.templateid) : '0';
+      if (parentTplTriggerId !== '0' && templateTriggerToTemplate.has(parentTplTriggerId)) {
+        return templateTriggerToTemplate.get(parentTplTriggerId)!.templateid === targetTplId;
+      }
+      if (String(tr.flags) === '4' && tr.discoveryRule?.templateid) {
+        const drInfo = templateDruleToTemplate.get(String(tr.discoveryRule.templateid));
+        if (drInfo) return drInfo.templateid === targetTplId;
+      }
+      return false;
+    });
+
+    if (filteredByTemplate.length > 0 || templateTriggerToTemplate.size > 0 || templateDruleToTemplate.size > 0) {
+      rawTriggers = filteredByTemplate;
     } else {
-      chunkTriggers = await client.getTriggers(triggerOpts).catch(() => []);
-    }
-    allHostTriggers.push(...chunkTriggers);
-  }
-
-  // If filtering by LLD trigger prototype, map host prototype ID -> template prototype ID
-  const hostProtoToTemplateProto = new Map<string, string>();
-  if (isPrototypeTriggerFilter && targetHostIds.length > 0) {
-    const hostProtos = await client.getTriggerPrototypes({ hostids: targetHostIds, output: ['triggerid', 'templateid'] }).catch(() => []);
-    for (const hp of hostProtos) {
-      if (hp.templateid && String(hp.templateid) !== '0') {
-        hostProtoToTemplateProto.set(String(hp.triggerid), String(hp.templateid));
+      // Secondary fallback: ask Zabbix directly with templateids if template trigger lookup returned empty
+      const directTplHostTriggers = await client.getTriggers({
+        ...baseTriggerParams,
+        templateids: [targetTplId]
+      }).catch(() => []);
+      if (directTplHostTriggers.length > 0) {
+        rawTriggers = directTplHostTriggers;
+      } else {
+        rawTriggers = [];
       }
     }
   }
 
-  // 4. Filter host triggers accurately by Template and Trigger
-  const matchedTriggers: Array<{
+  // Build trigger-host pairs (one row per trigger-host pair belonging to our target hosts)
+  const triggerPairs: Array<{
     tr: any;
     hostObj: any;
     resolvedTemplateId: string;
     resolvedTemplateName: string;
   }> = [];
+  const uniqueTriggerIdsSet = new Set<string>();
 
-  for (const tr of allHostTriggers) {
-    // Pick the host from tr.hosts that belongs to our target host set
+  for (const tr of rawTriggers) {
     const trHosts = Array.isArray(tr.hosts) ? tr.hosts : [];
-    const matchedHostRef = trHosts.find((h: any) => hostMap.has(String(h.hostid))) || trHosts[0];
-    if (!matchedHostRef) continue;
-    const hostObj = hostMap.get(String(matchedHostRef.hostid));
-    if (!hostObj) continue;
+    const matchingHostObjs = trHosts
+      .map((h: any) => hostMap.get(String(h.hostid)))
+      .filter(Boolean);
 
-    // Resolve exact originating template for this trigger
+    if (matchingHostObjs.length === 0) continue;
+
     let resolvedTemplateId = '';
     let resolvedTemplateName = 'Host-specific (No Template)';
-
     const parentTplTriggerId = tr.templateid ? String(tr.templateid) : '0';
     if (parentTplTriggerId !== '0' && templateTriggerToTemplate.has(parentTplTriggerId)) {
       const info = templateTriggerToTemplate.get(parentTplTriggerId)!;
       resolvedTemplateId = info.templateid;
       resolvedTemplateName = info.templateName;
     } else if (String(tr.flags) === '4' && tr.discoveryRule?.templateid) {
-      const parentDruleId = String(tr.discoveryRule.templateid);
-      if (templateDruleToTemplate.has(parentDruleId)) {
-        const info = templateDruleToTemplate.get(parentDruleId)!;
-        resolvedTemplateId = info.templateid;
-        resolvedTemplateName = info.templateName;
+      const drInfo = templateDruleToTemplate.get(String(tr.discoveryRule.templateid));
+      if (drInfo) {
+        resolvedTemplateId = drInfo.templateid;
+        resolvedTemplateName = drInfo.templateName;
       }
-    } else if (parentTplTriggerId !== '0' && Array.isArray(hostObj.parentTemplates) && hostObj.parentTemplates.length === 1) {
-      resolvedTemplateId = String(hostObj.parentTemplates[0].templateid);
-      resolvedTemplateName = hostObj.parentTemplates[0].name || 'Linked Template';
+    } else if (hasTemplate) {
+      resolvedTemplateId = String(params.templateid);
+      resolvedTemplateName = linkedTemplateMap.get(resolvedTemplateId) || params.templateName || 'Linked Template';
     }
 
-    // Apply strict Template filter
-    if (hasSpecificTemplate) {
-      if (resolvedTemplateId !== String(filterOpts!.template_id)) {
-        continue;
-      }
+    uniqueTriggerIdsSet.add(String(tr.triggerid));
+    for (const hostObj of matchingHostObjs) {
+      triggerPairs.push({ tr, hostObj, resolvedTemplateId, resolvedTemplateName });
     }
-
-    // Apply strict Trigger filter
-    if (hasSpecificTrigger) {
-      if (isPrototypeTriggerFilter) {
-        if (String(tr.flags) !== '4') continue;
-        const parentHostProtoId = tr.discoveryData?.parent_triggerid ? String(tr.discoveryData.parent_triggerid) : '';
-        const mappedTplProtoId = parentHostProtoId ? hostProtoToTemplateProto.get(parentHostProtoId) : '';
-        if (mappedTplProtoId) {
-          if (mappedTplProtoId !== targetProtoId) continue;
-        } else {
-          // Fallback for Zabbix 6.0 without selectDiscoveryData: match discovery rule + prototype static text
-          const protoInfo = templateProtoById.get(targetProtoId);
-          if (!protoInfo) continue;
-          const trParentDrule = tr.discoveryRule?.templateid ? String(tr.discoveryRule.templateid) : '';
-          if (protoInfo.druleId && trParentDrule && protoInfo.druleId !== trParentDrule) continue;
-          const staticTokens = protoInfo.description
-            .replace(/\{#[^}]+\}/g, ' ')
-            .replace(/\{\$[^}]+\}/g, ' ')
-            .replace(/\{[^}]+\}/g, ' ')
-            .split(/\s+/)
-            .filter(w => w.length >= 3);
-          const descLower = (tr.description || '').toLowerCase();
-          if (staticTokens.length > 0 && !staticTokens.every(tok => descLower.includes(tok.toLowerCase()))) {
-            continue;
-          }
-        }
-      } else {
-        const targetTriggerId = String(filterOpts!.trigger_id);
-        const matchesId =
-          String(tr.triggerid) === targetTriggerId ||
-          (parentTplTriggerId !== '0' && parentTplTriggerId === targetTriggerId);
-        if (!matchesId) continue;
-      }
-    }
-
-    matchedTriggers.push({ tr, hostObj, resolvedTemplateId, resolvedTemplateName });
   }
 
-  // 5. Reconstruct accurate OK / PROBLEM durations from Zabbix event.get over [periodFrom, periodTo]
-  const eventsByTrigger = new Map<string, Array<{ clock: number; value: string; eventid: string }>>();
-  const matchedTriggerIds = Array.from(new Set(matchedTriggers.map(m => String(m.tr.triggerid))));
+  const uniqueTriggerIds = Array.from(uniqueTriggerIdsSet);
 
-  const evChunkSize = 200;
-  for (let i = 0; i < matchedTriggerIds.length; i += evChunkSize) {
-    const chunk = matchedTriggerIds.slice(i, i + evChunkSize);
+  if (uniqueTriggerIds.length === 0) {
+    return {
+      rows: [],
+      hosts: hosts.map((h: any) => ({
+        hostid: String(h.hostid),
+        host: h.host,
+        name: h.name || h.host
+      })),
+      summary: {
+        total_rows: 0,
+        total_hosts: 0,
+        avg_ok_percent: 100,
+        avg_problem_percent: 0,
+        total_problems: 0,
+        timezone,
+        date_from: dateFrom,
+        date_to: dateTo,
+        ts_from: tsFrom,
+        ts_to: tsTo,
+        period_seconds: periodSeconds
+      }
+    };
+  }
+
+  // 4. Two Zabbix event.get calls (errors are NOT swallowed so failed requests never appear as 100% healthy!)
+  // Call 4A: Initial state at tsFrom - 1 (sorted newest first, limit 1 per trigger)
+  const initialStateByTrigger = new Map<string, 0 | 1>();
+  await mapWithConcurrency(uniqueTriggerIds, 10, async (trId) => {
+    const prevEvents = await client.getEvents({
+      source: 0,
+      object: 0,
+      objectids: [trId],
+      time_till: tsFrom - 1,
+      output: ['objectid', 'clock', 'value'],
+      sortfield: ['clock', 'eventid'],
+      sortorder: 'DESC',
+      limit: 1
+    });
+    if (Array.isArray(prevEvents) && prevEvents.length > 0) {
+      initialStateByTrigger.set(trId, String(prevEvents[0].value) === '1' ? 1 : 0);
+    } else {
+      initialStateByTrigger.set(trId, 0); // Default OK when no earlier event exists
+    }
+  });
+
+  // Call 4B: Events within the report window [tsFrom, tsTo], sorted oldest first, limit 100,000
+  const windowEventsByTrigger = new Map<string, Array<{ clock: number; value: 0 | 1; eventid: string }>>();
+  const chunkSize = 100;
+  for (let i = 0; i < uniqueTriggerIds.length; i += chunkSize) {
+    const chunk = uniqueTriggerIds.slice(i, i + chunkSize);
     const events = await client.getEvents({
+      source: 0,
+      object: 0,
       objectids: chunk,
-      time_from: periodFrom,
-      time_till: periodTo,
-      output: ['eventid', 'objectid', 'clock', 'value']
-    }).catch(() => []);
+      time_from: tsFrom,
+      time_till: tsTo,
+      output: ['eventid', 'objectid', 'clock', 'value'],
+      sortfield: ['clock', 'eventid'],
+      sortorder: 'ASC',
+      limit: 100000
+    });
 
     for (const ev of events) {
       const tid = String(ev.objectid);
-      if (!eventsByTrigger.has(tid)) eventsByTrigger.set(tid, []);
-      eventsByTrigger.get(tid)!.push({
+      if (!windowEventsByTrigger.has(tid)) windowEventsByTrigger.set(tid, []);
+      windowEventsByTrigger.get(tid)!.push({
         clock: parseInt(ev.clock, 10),
-        value: String(ev.value),
-        eventid: String(ev.eventid)
+        value: String(ev.value) === '1' ? 1 : 0,
+        eventid: String(ev.eventid || '0')
       });
     }
   }
 
-  const priorityNames = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
-  const results: any[] = [];
-  const hostsWithRows = new Set<string>();
+  // 5. Walk events chronologically per trigger to calculate OK time, Problem time, 4-decimal %, and Problem count
+  const statsByTrigger = new Map<string, {
+    okSeconds: number;
+    problemSeconds: number;
+    okPercent: number;
+    problemPercent: number;
+    problemCount: number;
+  }>();
 
-  for (const { tr, hostObj, resolvedTemplateId, resolvedTemplateName } of matchedTriggers) {
+  for (const trId of uniqueTriggerIds) {
+    const initialState: 0 | 1 = initialStateByTrigger.get(trId) ?? 0;
+    const evs = windowEventsByTrigger.get(trId) || [];
+    evs.sort((a, b) => a.clock - b.clock || Number(a.eventid) - Number(b.eventid));
+
+    let currentState: 0 | 1 = initialState;
+    let cursor = tsFrom;
+    let okSeconds = 0;
+    // Boundary fix: if window starts in PROBLEM state, count that ongoing problem whether or not it recovers inside the window
+    let problemCount = initialState === 1 ? 1 : 0;
+
+    for (const ev of evs) {
+      const evClock = Math.min(tsTo, Math.max(tsFrom, ev.clock));
+      const elapsed = Math.max(0, evClock - cursor);
+      if (currentState === 0) {
+        okSeconds += elapsed;
+      }
+      if (currentState === 0 && ev.value === 1) {
+        problemCount += 1;
+      }
+      currentState = ev.value;
+      cursor = evClock;
+    }
+
+    const remaining = Math.max(0, tsTo - cursor);
+    if (currentState === 0) {
+      okSeconds += remaining;
+    }
+
+    okSeconds = Math.min(periodSeconds, Math.max(0, okSeconds));
+    const problemSeconds = periodSeconds - okSeconds;
+    const okPercent = Number(((okSeconds / periodSeconds) * 100).toFixed(4));
+    const problemPercent = Number((100 - okPercent).toFixed(4));
+
+    statsByTrigger.set(trId, {
+      okSeconds,
+      problemSeconds,
+      okPercent,
+      problemPercent,
+      problemCount
+    });
+  }
+
+  // 6. Assemble result rows (one row per trigger-host pair)
+  const priorityNames = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
+  let rows = triggerPairs.map(({ tr, hostObj, resolvedTemplateId, resolvedTemplateName }) => {
     const trId = String(tr.triggerid);
-    const hostId = String(hostObj.hostid);
-    hostsWithRows.add(hostId);
+    const stat = statsByTrigger.get(trId)!;
 
     const hostGroupsList: string[] = Array.isArray(hostObj.groups)
       ? hostObj.groups.map((g: any) => g.name).filter(Boolean)
       : [];
-    // Put selected group first if present, and include all groups so multi-group membership is transparent
-    let displayGroup = hostGroupsList.join(', ') || 'Monitored Hosts';
-    if (filterOpts?.group && filterOpts.group !== 'All' && hostGroupsList.includes(filterOpts.group)) {
-      const others = hostGroupsList.filter(g => g !== filterOpts.group);
-      displayGroup = others.length > 0 ? `${filterOpts.group} (+${others.length})` : filterOpts.group;
+    let displayGroup = hostGroupsList.join(', ') || params.groupName || 'Monitored Hosts';
+    if (params.groupName && params.groupName !== 'All' && hostGroupsList.includes(params.groupName)) {
+      const others = hostGroupsList.filter(g => g !== params.groupName);
+      displayGroup = others.length > 0 ? `${params.groupName} (+${others.length})` : params.groupName;
     }
 
-    const hostName = hostObj.name || hostObj.host || 'Unknown Host';
     const severity = priorityNames[parseInt(tr.priority, 10)] || 'Not classified';
 
-    // Reconstruct exact problem duration & incident count from historical events
-    const evs = eventsByTrigger.get(trId) || [];
-    let problemSec = 0;
-    let incidents = 0;
-
-    if (evs.length > 0) {
-      evs.sort((a, b) => a.clock - b.clock || Number(a.eventid) - Number(b.eventid));
-      let inProblem = false;
-      let problemStart = periodFrom;
-
-      // If the first event inside the window is a RECOVERY (value === '0'), trigger was already in PROBLEM since periodFrom
-      if (evs[0].value === '0') {
-        inProblem = true;
-        problemStart = periodFrom;
-        incidents += 1;
-      }
-
-      for (const ev of evs) {
-        const clampedClock = Math.min(periodTo, Math.max(periodFrom, ev.clock));
-        if (ev.value === '1') {
-          if (!inProblem) {
-            inProblem = true;
-            problemStart = clampedClock;
-            incidents += 1;
-          }
-        } else if (ev.value === '0') {
-          if (inProblem) {
-            problemSec += Math.max(0, clampedClock - problemStart);
-            inProblem = false;
-          }
-        }
-      }
-
-      if (inProblem) {
-        problemSec += Math.max(0, periodTo - problemStart);
-      }
-    } else {
-      // No state transitions inside [periodFrom, periodTo]
-      // If currently in PROBLEM state and lastchange happened at or before periodFrom, it was down the entire window
-      const lastChange = parseInt(tr.lastchange || '0', 10);
-      if (String(tr.value) === '1' && lastChange > 0 && lastChange <= periodTo) {
-        const effectiveStart = Math.max(periodFrom, lastChange);
-        if (periodTo >= now - 3600 || lastChange <= periodFrom) {
-          problemSec = Math.max(0, periodTo - effectiveStart);
-          incidents = 1;
-        }
-      }
-    }
-
-    problemSec = Math.min(totalPeriodSeconds, Math.max(0, problemSec));
-    const okSec = Math.max(0, totalPeriodSeconds - problemSec);
-    const availabilityPct = parseFloat(((okSec / totalPeriodSeconds) * 100).toFixed(2));
-    const unavailabilityPct = parseFloat((100 - availabilityPct).toFixed(2));
-
-    results.push({
+    return {
       group: displayGroup,
       groups: hostGroupsList,
       template: resolvedTemplateName,
       templateid: resolvedTemplateId,
-      host: hostName,
-      hostid: hostId,
+      host: hostObj.name || hostObj.host || 'Unknown Host',
+      hostid: String(hostObj.hostid),
       trigger: tr.description,
       triggerid: trId,
       severity,
       period: periodLabel,
-      total_duration: formatDuration(totalPeriodSeconds),
-      ok_duration: formatDuration(okSec),
-      problem_duration: formatDuration(problemSec),
-      availability_pct: availabilityPct,
-      unavailability_pct: unavailabilityPct,
-      incidents,
+      total_duration: formatDurationDHMS(periodSeconds),
+      ok_duration: formatDurationDHMS(stat.okSeconds),
+      problem_duration: formatDurationDHMS(stat.problemSeconds),
+      ok_seconds: stat.okSeconds,
+      problem_seconds: stat.problemSeconds,
+      period_seconds: periodSeconds,
+      availability_pct: stat.okPercent,
+      unavailability_pct: stat.problemPercent,
+      ok_percent: stat.okPercent,
+      problem_percent: stat.problemPercent,
+      incidents: stat.problemCount,
+      problem_count: stat.problemCount,
       completeness: 'Complete'
-    });
+    };
+  });
+
+  // Optional search & severity refinement
+  if (params.search) {
+    const q = params.search.toLowerCase();
+    rows = rows.filter(r =>
+      r.host.toLowerCase().includes(q) ||
+      r.trigger.toLowerCase().includes(q) ||
+      r.group.toLowerCase().includes(q) ||
+      r.groups.some(g => g.toLowerCase().includes(q)) ||
+      (r.template && r.template.toLowerCase().includes(q))
+    );
+  }
+  if (params.severity && params.severity !== 'All') {
+    rows = rows.filter(r => r.severity === params.severity);
   }
 
-  // 6. If user selected a Host Group or Host (with no specific template/trigger/severity filter),
-  // ensure hosts with 0 monitored triggers are still visible so ALL hosts under the host group appear!
-  if ((hasSpecificGroup || hasSpecificHost) && !hasSpecificTemplate && !hasSpecificTrigger && (!filterOpts?.severity || filterOpts.severity === 'All')) {
-    for (const h of hosts) {
-      const hid = String(h.hostid);
-      if (!hostsWithRows.has(hid)) {
-        const hostGroupsList: string[] = Array.isArray(h.groups) ? h.groups.map((g: any) => g.name).filter(Boolean) : [];
-        let displayGroup = hostGroupsList.join(', ') || 'Monitored Hosts';
-        if (filterOpts?.group && filterOpts.group !== 'All' && hostGroupsList.includes(filterOpts.group)) {
-          const others = hostGroupsList.filter(g => g !== filterOpts.group);
-          displayGroup = others.length > 0 ? `${filterOpts.group} (+${others.length})` : filterOpts.group;
-        }
-        const linkedTpls = Array.isArray(h.parentTemplates) && h.parentTemplates.length > 0
-          ? h.parentTemplates.map((t: any) => t.name).join(', ')
-          : 'No Template Linked';
+  // Sort by trigger description, then host name (per reference spec)
+  rows.sort((a, b) => a.trigger.localeCompare(b.trigger) || a.host.localeCompare(b.host));
 
-        results.push({
-          group: displayGroup,
-          groups: hostGroupsList,
-          template: linkedTpls,
-          templateid: '',
-          host: h.name || h.host,
-          hostid: hid,
-          trigger: 'No monitored triggers configured',
-          triggerid: '',
-          severity: 'Not classified',
-          period: periodLabel,
-          total_duration: formatDuration(totalPeriodSeconds),
-          ok_duration: formatDuration(totalPeriodSeconds),
-          problem_duration: '0m',
-          availability_pct: 100.0,
-          unavailability_pct: 0.0,
-          incidents: 0,
-          completeness: 'Complete'
-        });
-      }
+  // Compute summary metrics
+  const totalRows = rows.length;
+  const totalHosts = new Set(rows.map(r => r.hostid)).size;
+  const avgOkPercent = totalRows > 0
+    ? Number((rows.reduce((acc, r) => acc + r.ok_percent, 0) / totalRows).toFixed(4))
+    : 100;
+  const avgProblemPercent = Number((100 - avgOkPercent).toFixed(4));
+  const totalProblems = rows.reduce((acc, r) => acc + r.problem_count, 0);
+
+  return {
+    rows,
+    hosts: hosts.map((h: any) => ({
+      hostid: String(h.hostid),
+      host: h.host,
+      name: h.name || h.host
+    })),
+    summary: {
+      total_rows: totalRows,
+      total_hosts: totalHosts,
+      avg_ok_percent: avgOkPercent,
+      avg_problem_percent: avgProblemPercent,
+      total_problems: totalProblems,
+      timezone,
+      date_from: dateFrom,
+      date_to: dateTo,
+      ts_from: tsFrom,
+      ts_to: tsTo,
+      period_seconds: periodSeconds
     }
-  }
-
-  // Sort cleanly by Host name, then Template, then Trigger
-  results.sort((a, b) =>
-    a.host.localeCompare(b.host) ||
-    (a.template || '').localeCompare(b.template || '') ||
-    a.trigger.localeCompare(b.trigger)
-  );
-
-  return results;
+  };
 }
 
 async function fetchRealSlaMapping(client: ZabbixClient, slaId: string) {
@@ -1764,72 +1980,86 @@ app.get('/api/zabbix/hosts', authenticateToken, async (req, res) => {
   }
 });
 
-// 2. Fetch live available Templates (strictly attached to the selected Host or Hosts in the selected Host Group)
+// 1c. Fetch live available Template Groups (templategroup.get with Zabbix 6.0 hostgroup.get templated_hosts fallback)
+app.get('/api/zabbix/templategroups', authenticateToken, async (req, res) => {
+  try {
+    const serverId = req.query.server_id as string;
+    const client = getActiveZabbixClient(serverId);
+
+    if (client) {
+      try {
+        const groups = await client.getTemplateGroups();
+        const formatted = (Array.isArray(groups) ? groups : []).map((g: any) => ({
+          groupid: String(g.groupid),
+          name: g.name
+        })).sort((a: any, b: any) => a.name.localeCompare(b.name));
+        return res.json({ groups: formatted, is_live: true });
+      } catch (err: any) {
+        console.warn('Failed to fetch template groups from Zabbix:', err.message);
+        return res.json({ groups: [], is_live: true, error: err.message });
+      }
+    }
+
+    const demoTemplateGroups = [
+      { groupid: 'tgrp-1', name: 'Templates / Operating Systems' },
+      { groupid: 'tgrp-2', name: 'Templates / Databases' },
+      { groupid: 'tgrp-3', name: 'Templates / Applications' },
+      { groupid: 'tgrp-4', name: 'Templates / Cloud & Containers' }
+    ];
+    return res.json({ groups: demoTemplateGroups, is_live: false });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. Fetch live available Templates using template.get
+// When a host group is selected: first calls host.get(groupids, monitored_hosts: true), then passes hostids to template.get.
+// If template_group_id is also selected: passes groupids: [template_group_id] to intersect the filters.
 app.get('/api/zabbix/templates', authenticateToken, async (req, res) => {
   try {
     const serverId = req.query.server_id as string;
-    const groupId = req.query.group_id as string;
+    const groupId = (req.query.group_id || req.query.groupid) as string;
     const groupName = req.query.group_name as string;
-    const hostId = req.query.host_id as string;
+    const templateGroupId = (req.query.template_group_id || req.query.templategroupid) as string;
+    const hostId = (req.query.host_id || req.query.hostid) as string;
     const hostName = req.query.host_name as string;
     const client = getActiveZabbixClient(serverId);
 
     if (client) {
       try {
-        const tplMap = new Map<string, string>();
+        const templateOpts: any = {
+          output: ['templateid', 'host', 'name']
+        };
 
         if (hostId && hostId !== 'All') {
-          // Only templates linked to this exact host
-          const targetHosts = await client.getHosts({
-            hostids: [hostId],
-            output: ['hostid'],
-            selectParentTemplates: ['templateid', 'name']
-          });
-          for (const h of targetHosts) {
-            if (Array.isArray(h.parentTemplates)) {
-              for (const pt of h.parentTemplates) {
-                tplMap.set(String(pt.templateid), pt.name);
-              }
-            }
-          }
+          templateOpts.hostids = [hostId];
         } else if (groupId && groupId !== 'All') {
-          // Only templates linked to hosts in this specific host group
+          // Reference logic: fetch monitored hosts in host group first, then pass hostids into template.get
           const hostsInGroup = await client.getHosts({
             groupids: [groupId],
+            monitored_hosts: true,
             output: ['hostid'],
-            selectParentTemplates: ['templateid', 'name']
+            selectHostGroups: undefined,
+            selectParentTemplates: undefined
           });
-          for (const h of hostsInGroup) {
-            if (Array.isArray(h.parentTemplates)) {
-              for (const pt of h.parentTemplates) {
-                tplMap.set(String(pt.templateid), pt.name);
-              }
-            }
+          const hostIds = (Array.isArray(hostsInGroup) ? hostsInGroup : []).map((h: any) => String(h.hostid));
+          if (hostIds.length === 0) {
+            return res.json({ templates: [], is_live: true });
           }
-        } else {
-          // All templates linked to monitored hosts (or all templates on server)
-          const allHosts = await client.getHosts({
-            output: ['hostid'],
-            selectParentTemplates: ['templateid', 'name']
-          }).catch(() => []);
-          for (const h of allHosts) {
-            if (Array.isArray(h.parentTemplates)) {
-              for (const pt of h.parentTemplates) {
-                tplMap.set(String(pt.templateid), pt.name);
-              }
-            }
-          }
-          if (tplMap.size === 0) {
-            const allTpls = await client.getTemplates().catch(() => []);
-            for (const t of allTpls) {
-              tplMap.set(String(t.templateid), t.name || t.host);
-            }
-          }
+          templateOpts.hostids = hostIds;
         }
 
-        const templates = Array.from(tplMap.entries())
-          .map(([templateid, name]) => ({ templateid, name }))
-          .sort((a, b) => a.name.localeCompare(b.name));
+        if (templateGroupId && templateGroupId !== 'All') {
+          templateOpts.groupids = [templateGroupId];
+        }
+
+        const rawTemplates = await client.getTemplates(templateOpts);
+        const templates = (Array.isArray(rawTemplates) ? rawTemplates : [])
+          .map((t: any) => ({
+            templateid: String(t.templateid),
+            name: t.name || t.host
+          }))
+          .sort((a: any, b: any) => a.name.localeCompare(b.name));
 
         return res.json({ templates, is_live: true });
       } catch (err: any) {
@@ -1838,11 +2068,22 @@ app.get('/api/zabbix/templates', authenticateToken, async (req, res) => {
       }
     }
 
-    // Demo fallback templates filtered by hostName or groupName
+    // Demo fallback templates filtered by hostName, groupName, and templateGroupId
+    const demoTplGroupMap: Record<string, string> = {
+      'Linux OS by Zabbix agent': 'tgrp-1',
+      'ICMP Ping Template': 'tgrp-1',
+      'PostgreSQL Server Template': 'tgrp-2',
+      'Generic DB Health Check': 'tgrp-2',
+      'Nginx HTTP Service': 'tgrp-3',
+      'HAProxy Health Template': 'tgrp-3',
+      'Kubernetes Node Template': 'tgrp-4',
+      'Docker Container Monitoring': 'tgrp-4'
+    };
     const demoTplMap = new Map<string, { templateid: string; name: string }>();
     for (const item of MOCK_AVAILABILITY) {
       if (groupName && groupName !== 'All' && item.group !== groupName) continue;
       if (hostName && hostName !== 'All' && item.host !== hostName) continue;
+      if (templateGroupId && templateGroupId !== 'All' && demoTplGroupMap[item.template] !== templateGroupId) continue;
       if (item.template && !demoTplMap.has(item.template)) {
         demoTplMap.set(item.template, { templateid: `tpl-${item.template}`, name: item.template });
       }
@@ -1855,67 +2096,48 @@ app.get('/api/zabbix/templates', authenticateToken, async (req, res) => {
   }
 });
 
-// 3. Fetch live available Triggers (strictly coming from the selected Template, or scoped to selected Host / Group)
+// 3. Fetch live available Template Triggers using trigger.get with selected templateids
 app.get('/api/zabbix/triggers', authenticateToken, async (req, res) => {
   try {
     const serverId = req.query.server_id as string;
-    const templateId = req.query.template_id as string;
+    const templateId = (req.query.template_id || req.query.templateid) as string;
     const templateName = req.query.template_name as string;
-    const groupId = req.query.group_id as string;
+    const groupId = (req.query.group_id || req.query.groupid) as string;
     const groupName = req.query.group_name as string;
-    const hostId = req.query.host_id as string;
+    const hostId = (req.query.host_id || req.query.hostid) as string;
     const hostName = req.query.host_name as string;
     const client = getActiveZabbixClient(serverId);
 
     if (client) {
       try {
-        const triggersMap = new Map<string, { triggerid: string; description: string; priority: string; is_prototype?: boolean }>();
+        const triggersMap = new Map<string, { triggerid: string; description: string; priority: string }>();
 
         if (templateId && templateId !== 'All') {
-          // Fetch triggers defined directly on (or inherited into) this Template WITHOUT monitored: true or groupids
-          const [tplTriggers, tplProtos] = await Promise.all([
-            client.getTemplateTriggers([templateId]).catch(() => []),
-            client.getTriggerPrototypes({ templateids: [templateId] }).catch(() => [])
-          ]);
-
+          // Reference logic: trigger.get with selected templateids (without monitored: true!)
+          const tplTriggers = await client.getTemplateTriggers([templateId]);
           for (const tr of tplTriggers) {
             if (String(tr.status) === '1') continue; // skip disabled triggers
             const tid = String(tr.triggerid);
             triggersMap.set(tid, {
               triggerid: tid,
               description: tr.description,
-              priority: String(tr.priority || '0'),
-              is_prototype: false
+              priority: String(tr.priority || '0')
             });
           }
-
-          for (const tp of tplProtos) {
-            if (String(tp.status) === '1') continue; // skip disabled trigger prototypes
-            const pid = `proto:${tp.triggerid}`;
-            triggersMap.set(pid, {
-              triggerid: pid,
-              description: `${tp.description} [Discovery]`,
-              priority: String(tp.priority || '0'),
-              is_prototype: true
-            });
-          }
-        } else {
-          // No specific template selected: fetch triggers for selected host or host group
+        } else if ((hostId && hostId !== 'All') || (groupId && groupId !== 'All')) {
           const triggerOptions: any = {
             monitored: true,
+            active: true,
+            skipDependent: true,
             expandDescription: true
           };
           if (hostId && hostId !== 'All') {
             triggerOptions.hostids = [hostId];
           } else if (groupId && groupId !== 'All') {
             triggerOptions.groupids = [groupId];
-          } else {
-            triggerOptions.limit = 200;
           }
-
           const rawTriggers = await client.getTriggers(triggerOptions);
           for (const tr of rawTriggers) {
-            // Deduplicate inherited triggers across hosts by their template trigger ID so each trigger appears once
             const dedupeKey = tr.templateid && String(tr.templateid) !== '0'
               ? String(tr.templateid)
               : String(tr.triggerid);
@@ -2204,103 +2426,176 @@ app.get('/api/slas/:id/mapping', authenticateToken, async (req, res) => {
   }
 });
 
-// --- Availability Reports ---
-app.get('/api/availability', authenticateToken, async (req, res) => {
-  try {
-    const {
-      search,
-      group,
-      group_id,
-      host,
-      host_id,
-      template,
-      template_id,
-      trigger,
-      trigger_id,
-      severity,
-      period,
-      start_date,
-      end_date,
-      server_id
-    } = req.query;
-    const client = getActiveZabbixClient(server_id as string);
+// --- Availability Reports (Unified Handler for /api/availability/report and /api/availability) ---
+function buildDemoAvailabilityReport(query: any) {
+  const {
+    group,
+    group_name,
+    host,
+    template,
+    template_name,
+    trigger,
+    trigger_name,
+    search,
+    severity,
+    date_from,
+    date_to
+  } = query;
 
-    let results: any[] = [];
-    let isLive = false;
-    let zabbixError: string | null = null;
+  const tz = resolveReportTimezone(null);
+  const today = new Date().toISOString().slice(0, 10);
+  const thirtyAgo = new Date(Date.now() - 29 * 86400 * 1000).toISOString().slice(0, 10);
+  const { dateFrom, dateTo, tsFrom, tsTo, periodSeconds, timezone } = parseAvailabilityDateRange(
+    (date_from as string) || thirtyAgo,
+    (date_to as string) || today,
+    tz
+  );
+
+  const groupFilter = (group || group_name) as string;
+  const templateFilter = (template || template_name) as string;
+  const triggerFilter = (trigger || trigger_name) as string;
+
+  let rows = MOCK_AVAILABILITY.map((m, i) => {
+    const okPct = Number(m.availability_pct.toFixed(4));
+    const probPct = Number((100 - okPct).toFixed(4));
+    const okSec = Math.round((periodSeconds * okPct) / 100);
+    const probSec = periodSeconds - okSec;
+    return {
+      ...m,
+      groups: [m.group],
+      hostid: `host-${m.host}`,
+      triggerid: `tr-${i}`,
+      period: `${dateFrom} to ${dateTo} (${timezone})`,
+      total_duration: formatDurationDHMS(periodSeconds),
+      ok_duration: formatDurationDHMS(okSec),
+      problem_duration: formatDurationDHMS(probSec),
+      ok_seconds: okSec,
+      problem_seconds: probSec,
+      period_seconds: periodSeconds,
+      availability_pct: okPct,
+      unavailability_pct: probPct,
+      ok_percent: okPct,
+      problem_percent: probPct,
+      problem_count: m.incidents
+    };
+  });
+
+  if (groupFilter && groupFilter !== 'All') {
+    rows = rows.filter(r => r.group === groupFilter);
+  }
+  if (host && host !== 'All') {
+    rows = rows.filter(r => r.host === host);
+  }
+  if (templateFilter && templateFilter !== 'All') {
+    rows = rows.filter(r => r.template === templateFilter);
+  }
+  if (triggerFilter && triggerFilter !== 'All') {
+    rows = rows.filter(r => r.trigger === triggerFilter);
+  }
+  if (search) {
+    const q = String(search).toLowerCase();
+    rows = rows.filter(r =>
+      r.host.toLowerCase().includes(q) ||
+      r.trigger.toLowerCase().includes(q) ||
+      r.group.toLowerCase().includes(q) ||
+      (r.template && r.template.toLowerCase().includes(q))
+    );
+  }
+  if (severity && severity !== 'All') {
+    rows = rows.filter(r => r.severity === severity);
+  }
+
+  rows.sort((a, b) => a.trigger.localeCompare(b.trigger) || a.host.localeCompare(b.host));
+
+  const totalRows = rows.length;
+  const totalHosts = new Set(rows.map(r => r.host)).size;
+  const avgOkPercent = totalRows > 0
+    ? Number((rows.reduce((acc, r) => acc + r.ok_percent, 0) / totalRows).toFixed(4))
+    : 100;
+  const avgProblemPercent = Number((100 - avgOkPercent).toFixed(4));
+  const totalProblems = rows.reduce((acc, r) => acc + r.problem_count, 0);
+
+  return {
+    rows,
+    summary: {
+      total_rows: totalRows,
+      total_hosts: totalHosts,
+      avg_ok_percent: avgOkPercent,
+      avg_problem_percent: avgProblemPercent,
+      total_problems: totalProblems,
+      timezone,
+      date_from: dateFrom,
+      date_to: dateTo,
+      ts_from: tsFrom,
+      ts_to: tsTo,
+      period_seconds: periodSeconds
+    }
+  };
+}
+
+async function handleAvailabilityReportRequest(req: express.Request, res: express.Response) {
+  try {
+    const groupid = ((req.query.groupid || req.query.group_id) as string) || '';
+    const groupName = ((req.query.group || req.query.group_name) as string) || '';
+    const hostid = ((req.query.hostid || req.query.host_id) as string) || '';
+    const templateid = ((req.query.templateid || req.query.template_id) as string) || '';
+    const templateName = ((req.query.template || req.query.template_name) as string) || '';
+    const triggerid = ((req.query.triggerid || req.query.trigger_id) as string) || '';
+    const dateFrom = ((req.query.date_from || req.query.start_date) as string) || '';
+    const dateTo = ((req.query.date_to || req.query.end_date) as string) || '';
+    const search = (req.query.search as string) || '';
+    const severity = (req.query.severity as string) || '';
+    const serverId = (req.query.server_id as string) || '';
+
+    const client = getActiveZabbixClient(serverId);
 
     if (client) {
-      try {
-        results = await fetchRealAvailability(client, {
-          group: group as string,
-          group_id: group_id as string,
-          host: host as string,
-          host_id: host_id as string,
-          template: template as string,
-          template_id: template_id as string,
-          trigger: trigger as string,
-          trigger_id: trigger_id as string,
-          severity: severity as string,
-          period: period as string,
-          start_date: start_date as string,
-          end_date: end_date as string
-        });
-        isLive = true;
-      } catch (err: any) {
-        console.error('Failed to fetch real availability from Zabbix:', err.message);
-        zabbixError = `Failed to query Zabbix availability: ${err.message}`;
-        results = [];
-        isLive = true;
-      }
-    } else {
-      results = [...MOCK_AVAILABILITY];
-      if (group && group !== 'All') {
-        results = results.filter(a => a.group === group);
-      }
-      if (host && host !== 'All') {
-        results = results.filter(a => a.host === host);
-      }
-      if (template && template !== 'All') {
-        results = results.filter(a => a.template === template);
-      }
-      if (trigger && trigger !== 'All') {
-        results = results.filter(a => a.trigger === trigger);
-      }
+      const report = await computeAvailabilityReport(client, {
+        groupid,
+        groupName,
+        date_from: dateFrom,
+        date_to: dateTo,
+        templateid,
+        templateName,
+        triggerid,
+        hostid,
+        search,
+        severity
+      });
+
+      return res.json({
+        availability: report.rows,
+        rows: report.rows,
+        hosts: report.hosts,
+        summary: report.summary,
+        is_live: true,
+        error: null,
+        server_url: client.config.api_url
+      });
     }
 
-    const allGroups = Array.from(new Set(results.map(a => a.group).filter(Boolean)));
-    const allTemplates = Array.from(new Set(results.map(a => a.template).filter(Boolean)));
-    const allTriggers = Array.from(new Set(results.map(a => a.trigger).filter(Boolean)));
-
-    if (search) {
-      const q = (search as string).toLowerCase();
-      results = results.filter(a =>
-        (a.host && a.host.toLowerCase().includes(q)) ||
-        (a.trigger && a.trigger.toLowerCase().includes(q)) ||
-        (a.group && a.group.toLowerCase().includes(q)) ||
-        (Array.isArray(a.groups) && a.groups.some((g: string) => g.toLowerCase().includes(q))) ||
-        (a.template && a.template.toLowerCase().includes(q))
-      );
-    }
-    if (severity && severity !== 'All') {
-      results = results.filter(a => a.severity === severity);
-    }
-
+    // Demo mode (still validates date_from / date_to!)
+    const demo = buildDemoAvailabilityReport(req.query);
     return res.json({
-      availability: results,
-      filter_options: {
-        groups: allGroups,
-        templates: allTemplates,
-        triggers: allTriggers
-      },
-      is_live: isLive,
-      error: zabbixError,
-      server_url: client?.config.api_url
+      availability: demo.rows,
+      rows: demo.rows,
+      summary: demo.summary,
+      is_live: false,
+      error: null
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    const status = err?.statusCode === 400 ? 400 : 502;
+    console.error('Availability report error:', err.message);
+    return res.status(status).json({
+      error: err.message || 'Failed to compute availability report',
+      availability: [],
+      rows: []
+    });
   }
-});
+}
+
+app.get('/api/availability/report', authenticateToken, handleAvailabilityReportRequest);
+app.get('/api/availability', authenticateToken, handleAvailabilityReportRequest);
 
 // --- Audit Logs ---
 app.get('/api/audit-logs', authenticateToken, requirePlatformAdmin, (req, res) => {
@@ -2366,69 +2661,68 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
     const client = getActiveZabbixClient(server_id as string);
 
     if (type === 'availability') {
-      let availData: any[] = [];
-      if (client) {
-        availData = await fetchRealAvailability(client, {
-          group: group as string,
-          group_id: group_id as string,
-          host: host as string,
-          host_id: host_id as string,
-          template: template as string,
-          template_id: template_id as string,
-          trigger: trigger as string,
-          trigger_id: trigger_id as string,
-          severity: severity as string,
-          period: period as string,
-          start_date: start_date as string,
-          end_date: end_date as string
-        }).catch(() => []);
-      } else {
-        availData = [...MOCK_AVAILABILITY];
-        if (group && group !== 'All') {
-          availData = availData.filter((a: any) => a.group === group);
-        }
-        if (host && host !== 'All') {
-          availData = availData.filter((a: any) => a.host === host);
-        }
-        if (template && template !== 'All') {
-          availData = availData.filter((a: any) => a.template === template);
-        }
-        if (trigger && trigger !== 'All') {
-          availData = availData.filter((a: any) => a.trigger === trigger);
-        }
-      }
+      const groupid = ((req.query.groupid || req.query.group_id) as string) || '';
+      const groupName = ((req.query.group || req.query.group_name) as string) || '';
+      const hostid = ((req.query.hostid || req.query.host_id) as string) || '';
+      const templateid = ((req.query.templateid || req.query.template_id) as string) || '';
+      const templateName = ((req.query.template || req.query.template_name) as string) || '';
+      const triggerid = ((req.query.triggerid || req.query.trigger_id) as string) || '';
+      const dateFrom = ((req.query.date_from || req.query.start_date) as string) || '';
+      const dateTo = ((req.query.date_to || req.query.end_date) as string) || '';
 
-      if (search) {
-        const q = String(search).toLowerCase();
-        availData = availData.filter((a: any) =>
-          (a.host && a.host.toLowerCase().includes(q)) ||
-          (a.trigger && a.trigger.toLowerCase().includes(q)) ||
-          (a.group && a.group.toLowerCase().includes(q)) ||
-          (Array.isArray(a.groups) && a.groups.some((g: string) => g.toLowerCase().includes(q))) ||
-          (a.template && a.template.toLowerCase().includes(q))
-        );
-      }
-      if (severity && severity !== 'All') {
-        availData = availData.filter((a: any) => a.severity === severity);
+      let availData: any[] = [];
+      let reportSummary: any = null;
+      if (client) {
+        const report = await computeAvailabilityReport(client, {
+          groupid,
+          groupName,
+          date_from: dateFrom,
+          date_to: dateTo,
+          templateid,
+          templateName,
+          triggerid,
+          hostid,
+          search: search as string,
+          severity: severity as string
+        });
+        availData = report.rows;
+        reportSummary = report.summary;
+      } else {
+        const demo = buildDemoAvailabilityReport(req.query);
+        availData = demo.rows;
+        reportSummary = demo.summary;
       }
 
       const wsData = availData.map(a => ({
+        'Trigger Name': a.trigger,
+        'Host Name': a.host,
         'Host Group': Array.isArray(a.groups) && a.groups.length > 0 ? a.groups.join(', ') : a.group,
         'Template': a.template,
-        'Host Name': a.host,
-        'Trigger Name': a.trigger,
         'Severity': a.severity,
         'Reporting Period': a.period,
-        'Total Duration': a.total_duration,
+        'OK (%)': a.ok_percent ?? a.availability_pct,
+        'Problem (%)': a.problem_percent ?? a.unavailability_pct,
         'OK Duration': a.ok_duration,
         'Problem Duration': a.problem_duration,
-        'Availability (%)': a.availability_pct,
-        'Unavailability (%)': a.unavailability_pct,
-        'Incidents': a.incidents,
-        'Data Status': a.completeness
+        'Total Duration': a.total_duration,
+        'Problem Count': a.problem_count ?? a.incidents
       }));
       const ws = XLSX.utils.json_to_sheet(wsData);
       XLSX.utils.book_append_sheet(wb, ws, 'Availability Report');
+
+      if (reportSummary) {
+        const wsSummary = XLSX.utils.json_to_sheet([{
+          'Date From': reportSummary.date_from,
+          'Date To': reportSummary.date_to,
+          'Timezone': reportSummary.timezone,
+          'Total Rows': reportSummary.total_rows,
+          'Total Hosts': reportSummary.total_hosts,
+          'Average OK (%)': reportSummary.avg_ok_percent,
+          'Average Problem (%)': reportSummary.avg_problem_percent,
+          'Total Problems': reportSummary.total_problems
+        }]);
+        XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+      }
     } else if (type === 'excluded_downtimes') {
       let exclData = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : [...MOCK_EXCLUDED_DOWNTIMES];
       if (search) {
@@ -2480,7 +2774,8 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     return res.send(buffer);
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    const status = err?.statusCode === 400 ? 400 : 500;
+    return res.status(status).json({ error: err.message });
   }
 });
 
@@ -2508,54 +2803,48 @@ app.get('/api/export/csv', authenticateToken, async (req, res) => {
     let data: any[] = [];
 
     if (type === 'availability') {
+      const groupid = ((req.query.groupid || req.query.group_id) as string) || '';
+      const groupName = ((req.query.group || req.query.group_name) as string) || '';
+      const hostid = ((req.query.hostid || req.query.host_id) as string) || '';
+      const templateid = ((req.query.templateid || req.query.template_id) as string) || '';
+      const templateName = ((req.query.template || req.query.template_name) as string) || '';
+      const triggerid = ((req.query.triggerid || req.query.trigger_id) as string) || '';
+      const dateFrom = ((req.query.date_from || req.query.start_date) as string) || '';
+      const dateTo = ((req.query.date_to || req.query.end_date) as string) || '';
+
       let availData: any[] = [];
       if (client) {
-        availData = await fetchRealAvailability(client, {
-          group: group as string,
-          group_id: group_id as string,
-          host: host as string,
-          host_id: host_id as string,
-          template: template as string,
-          template_id: template_id as string,
-          trigger: trigger as string,
-          trigger_id: trigger_id as string,
-          severity: severity as string,
-          period: period as string,
-          start_date: start_date as string,
-          end_date: end_date as string
-        }).catch(() => []);
+        const report = await computeAvailabilityReport(client, {
+          groupid,
+          groupName,
+          date_from: dateFrom,
+          date_to: dateTo,
+          templateid,
+          templateName,
+          triggerid,
+          hostid,
+          search: search as string,
+          severity: severity as string
+        });
+        availData = report.rows;
       } else {
-        availData = [...MOCK_AVAILABILITY];
-        if (group && group !== 'All') {
-          availData = availData.filter((a: any) => a.group === group);
-        }
-        if (host && host !== 'All') {
-          availData = availData.filter((a: any) => a.host === host);
-        }
-        if (template && template !== 'All') {
-          availData = availData.filter((a: any) => a.template === template);
-        }
-        if (trigger && trigger !== 'All') {
-          availData = availData.filter((a: any) => a.trigger === trigger);
-        }
+        const demo = buildDemoAvailabilityReport(req.query);
+        availData = demo.rows;
       }
 
-      if (search) {
-        const q = String(search).toLowerCase();
-        availData = availData.filter((a: any) =>
-          (a.host && a.host.toLowerCase().includes(q)) ||
-          (a.trigger && a.trigger.toLowerCase().includes(q)) ||
-          (a.group && a.group.toLowerCase().includes(q)) ||
-          (Array.isArray(a.groups) && a.groups.some((g: string) => g.toLowerCase().includes(q))) ||
-          (a.template && a.template.toLowerCase().includes(q))
-        );
-      }
-      if (severity && severity !== 'All') {
-        availData = availData.filter((a: any) => a.severity === severity);
-      }
       data = availData.map(a => ({
-        ...a,
-        group: Array.isArray(a.groups) && a.groups.length > 0 ? a.groups.join(', ') : a.group
+        trigger: a.trigger,
+        host: a.host,
+        group: Array.isArray(a.groups) && a.groups.length > 0 ? a.groups.join(', ') : a.group,
+        template: a.template,
+        severity: a.severity,
+        period: a.period,
+        ok_percent: a.ok_percent ?? a.availability_pct,
+        problem_percent: a.problem_percent ?? a.unavailability_pct,
+        ok_duration: a.ok_duration,
+        problem_duration: a.problem_duration,
+        total_duration: a.total_duration,
+        problem_count: a.problem_count ?? a.incidents
       }));
     } else if (type === 'excluded_downtimes') {
       let exclData = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : [...MOCK_EXCLUDED_DOWNTIMES];
@@ -2576,14 +2865,20 @@ app.get('/api/export/csv', authenticateToken, async (req, res) => {
       data = slasData;
     }
 
-    const json2csvParser = new Parser();
-    const csv = json2csvParser.parse(data);
+    let csv = '';
+    if (data.length > 0) {
+      const json2csvParser = new Parser();
+      csv = json2csvParser.parse(data);
+    } else if (type === 'availability') {
+      csv = 'trigger,host,group,template,severity,period,ok_percent,problem_percent,ok_duration,problem_duration,total_duration,problem_count\n';
+    }
 
     res.setHeader('Content-Disposition', `attachment; filename=SLA_Insights_${type || 'report'}_${Date.now()}.csv`);
     res.setHeader('Content-Type', 'text/csv');
     return res.send(csv);
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    const status = err?.statusCode === 400 ? 400 : 500;
+    return res.status(status).json({ error: err.message });
   }
 });
 

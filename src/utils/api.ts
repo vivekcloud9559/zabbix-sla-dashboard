@@ -3,6 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export class SessionExpiredError extends Error {
+  public readonly isSessionExpired = true;
+  constructor(message = 'Session expired or unauthorized') {
+    super(message);
+    this.name = 'SessionExpiredError';
+  }
+}
+
+export function isSessionExpiredError(err: unknown): boolean {
+  return Boolean(
+    err &&
+    typeof err === 'object' &&
+    ((err as any).isSessionExpired === true || (err as any).name === 'SessionExpiredError')
+  );
+}
+
 export async function apiFetch(url: string, options: RequestInit = {}) {
   const token = localStorage.getItem('sla_token');
   const headers = {
@@ -16,10 +32,10 @@ export async function apiFetch(url: string, options: RequestInit = {}) {
     headers
   });
 
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     localStorage.removeItem('sla_token');
-    window.location.reload();
-    throw new Error('Session expired or unauthorized');
+    window.dispatchEvent(new CustomEvent('sla:session-expired'));
+    throw new SessionExpiredError();
   }
 
   const text = await res.text();

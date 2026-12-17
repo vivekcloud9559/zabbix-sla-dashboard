@@ -27,6 +27,21 @@ export function formatDuration(seconds: number): string {
   return `${m}m`;
 }
 
+export function formatDurationDHMS(totalSeconds: number): string {
+  if (isNaN(totalSeconds) || totalSeconds <= 0) return '0s';
+  const s = Math.floor(totalSeconds);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const parts: string[] = [];
+  if (d > 0) parts.push(`${d}d`);
+  if (h > 0 || d > 0) parts.push(`${h}h`);
+  if (m > 0 || h > 0 || d > 0) parts.push(`${m}m`);
+  parts.push(`${sec}s`);
+  return parts.join(' ');
+}
+
 export function timeAgo(clock: number): string {
   if (!clock || clock <= 0) return 'Recent';
   const diff = Math.floor(Date.now() / 1000) - clock;
@@ -354,13 +369,35 @@ export class ZabbixClient {
   }
 
   /**
+   * Fetch Template Groups (templategroup.get on Zabbix 6.2+/7.0, falling back to hostgroup.get with templated_hosts: true on 6.0)
+   */
+  public async getTemplateGroups(options: any = {}): Promise<any[]> {
+    try {
+      return await this.call('templategroup.get', {
+        output: ['groupid', 'name'],
+        ...options
+      });
+    } catch {
+      return await this.call('hostgroup.get', {
+        output: ['groupid', 'name'],
+        templated_hosts: true,
+        ...options
+      });
+    }
+  }
+
+  /**
    * Fetch Templates
    */
   public async getTemplates(options: any = {}): Promise<any[]> {
-    return await this.call('template.get', {
+    const params: any = {
       output: ['templateid', 'host', 'name'],
       ...options
-    });
+    };
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+    return await this.call('template.get', params);
   }
 
   /**
@@ -383,14 +420,17 @@ export class ZabbixClient {
    * Fetch Historical Events for a period (used to reconstruct availability)
    */
   public async getEvents(options: any = {}): Promise<any[]> {
-    return await this.call('event.get', {
-      output: 'extend',
-      selectTags: 'extend',
+    const params: any = {
+      output: ['eventid', 'objectid', 'clock', 'value'],
       source: 0,
       object: 0,
-      sortfield: ['clock'],
+      sortfield: ['clock', 'eventid'],
       sortorder: 'ASC',
       ...options
-    });
+    };
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+    return await this.call('event.get', params);
   }
 }

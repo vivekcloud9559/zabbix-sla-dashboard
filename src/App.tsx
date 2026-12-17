@@ -83,6 +83,17 @@ export default function App() {
     fetchMe();
   }, [token, fetchServerStatus]);
 
+  // Listen for 401 session expiration events from apiFetch and cleanly show Login
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      localStorage.removeItem('sla_token');
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('sla:session-expired', handleSessionExpired);
+    return () => window.removeEventListener('sla:session-expired', handleSessionExpired);
+  }, []);
+
   // Periodic server health refresh
   useEffect(() => {
     if (!token) return;

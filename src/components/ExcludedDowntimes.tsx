@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, Search, Download, Clock, ShieldAlert } from 'lucide-react';
-import { apiFetch } from '../utils/api';
+import { apiFetch, isSessionExpiredError } from '../utils/api';
 
 interface ExcludedDowntimesProps {
   selectedServerId?: string;
@@ -18,8 +18,9 @@ export const ExcludedDowntimes: React.FC<ExcludedDowntimesProps> = ({ selectedSe
       if (selectedServerId) params.append('server_id', selectedServerId);
 
       const data = await apiFetch(`/api/excluded-downtimes?${params.toString()}`);
-      setDowntimes(data.excluded_downtimes);
+      setDowntimes(data.excluded_downtimes || []);
     } catch (err) {
+      if (isSessionExpiredError(err)) return;
       console.error('Failed to fetch excluded downtimes', err);
     } finally {
       setLoading(false);
@@ -30,19 +31,24 @@ export const ExcludedDowntimes: React.FC<ExcludedDowntimesProps> = ({ selectedSe
     fetchDowntimes();
   }, [search, selectedServerId]);
 
-  const handleExportExcel = () => {
+  const triggerExport = (format: 'excel' | 'csv') => {
     const token = localStorage.getItem('sla_token');
     const params = new URLSearchParams();
     params.append('type', 'excluded_downtimes');
     params.append('token', token || '');
     if (selectedServerId) params.append('server_id', selectedServerId);
-    window.open(`/api/export/excel?${params.toString()}`, '_blank');
+    if (search) params.append('search', search);
+    const a = document.createElement('a');
+    a.href = `/api/export/${format}?${params.toString()}`;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   };
 
-  const handleExportCsv = () => {
-    const token = localStorage.getItem('sla_token');
-    window.open(`/api/export/csv?type=excluded_downtimes&token=${token}`, '_blank');
-  };
+  const handleExportExcel = () => triggerExport('excel');
+  const handleExportCsv = () => triggerExport('csv');
 
   return (
     <div className="p-8 space-y-6 max-w-[1600px] mx-auto">

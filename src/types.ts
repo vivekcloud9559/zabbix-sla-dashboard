@@ -36,10 +36,30 @@ export interface AvailabilityItem {
   total_duration: string;
   ok_duration: string;
   problem_duration: string;
+  ok_seconds?: number;
+  problem_seconds?: number;
+  period_seconds?: number;
   availability_pct: number;
   unavailability_pct: number;
+  ok_percent?: number;
+  problem_percent?: number;
   incidents: number;
+  problem_count?: number;
   completeness: string;
+}
+
+export interface AvailabilityReportSummary {
+  total_rows: number;
+  total_hosts: number;
+  avg_ok_percent: number;
+  avg_problem_percent: number;
+  total_problems: number;
+  timezone: string;
+  date_from: string;
+  date_to: string;
+  ts_from: number;
+  ts_to: number;
+  period_seconds: number;
 }
 
 export interface ZabbixServerOption {
@@ -52,6 +72,11 @@ export interface ZabbixServerOption {
 }
 
 export interface HostGroupOption {
+  groupid: string;
+  name: string;
+}
+
+export interface TemplateGroupOption {
   groupid: string;
   name: string;
 }

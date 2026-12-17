@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { ShieldAlert, Search, Download, ExternalLink, Filter, CheckCircle2, AlertTriangle, AlertCircle, Calendar, Server, Loader2 } from 'lucide-react';
 import { SlaItem, ZabbixServerOption } from '../types';
-import { apiFetch } from '../utils/api';
+import { apiFetch, isSessionExpiredError } from '../utils/api';
 
 interface SlaReportsProps {
   onSelectSlaForMapping: (slaId: string) => void;
@@ -46,6 +46,7 @@ export const SlaReports: React.FC<SlaReportsProps> = ({
       setZabbixError(data.error || null);
       setServerUrl(data.server_url || null);
     } catch (err: any) {
+      if (isSessionExpiredError(err)) return;
       console.error('Failed to fetch SLAs', err);
       setZabbixError(err.message || 'Failed to query SLAs');
     } finally {

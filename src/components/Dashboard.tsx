@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ShieldAlert, Activity, CheckCircle2, AlertTriangle, AlertCircle, Server, Cpu, Calendar, TrendingUp } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar } from 'recharts';
-import { apiFetch } from '../utils/api';
+import { apiFetch, isSessionExpiredError } from '../utils/api';
 
 interface DashboardProps {
   onNavigate?: (tab: string) => void;
@@ -27,6 +27,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, selectedServer
         const data = await apiFetch(`/api/dashboard/stats?${params.toString()}`);
         setStats(data);
       } catch (err) {
+        if (isSessionExpiredError(err)) return;
         console.error('Failed to fetch dashboard stats', err);
       } finally {
         setLoading(false);
