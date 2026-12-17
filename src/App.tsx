@@ -8,6 +8,7 @@ import { Login } from './components/Login';
 import { Sidebar } from './components/Sidebar';
 import { TopNav } from './components/TopNav';
 import { Dashboard } from './components/Dashboard';
+import { ZabbixDashboards } from './components/ZabbixDashboards';
 import { SlaReports } from './components/SlaReports';
 import { ExcludedDowntimes } from './components/ExcludedDowntimes';
 import { AvailabilityReports } from './components/AvailabilityReports';
@@ -176,6 +177,14 @@ export default function App() {
             <Dashboard
               onNavigate={setCurrentTab}
               selectedServerId={selectedServerId}
+            />
+          )}
+          {currentTab === 'zabbix-dashboards' && (
+            <ZabbixDashboards
+              selectedServerId={selectedServerId}
+              onSelectServer={handleSelectServer}
+              availableServers={availableServers}
+              onNavigate={setCurrentTab}
             />
           )}
           {currentTab === 'sla-reports' && (

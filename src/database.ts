@@ -53,6 +53,17 @@ export interface DBState {
     ip_address: string;
     timestamp: string;
   }>;
+  imported_dashboards: Array<{
+    id: string;
+    server_id: string;
+    dashboardid: string;
+    name: string;
+    custom_name?: string | null;
+    page_count: number;
+    widget_count: number;
+    imported_by: string;
+    imported_at: string;
+  }>;
 }
 
 export class JsonDatabase {
@@ -73,7 +84,8 @@ export class JsonDatabase {
       sessions: [],
       zabbix_connections: [],
       settings: {},
-      audit_logs: []
+      audit_logs: [],
+      imported_dashboards: []
     };
 
     if (fs.existsSync(this.filePath)) {
@@ -85,7 +97,8 @@ export class JsonDatabase {
           sessions: parsed.sessions || [],
           zabbix_connections: parsed.zabbix_connections || [],
           settings: parsed.settings || {},
-          audit_logs: parsed.audit_logs || []
+          audit_logs: parsed.audit_logs || [],
+          imported_dashboards: parsed.imported_dashboards || []
         };
       } catch (e) {
         console.error('Failed to parse existing database file, initializing fresh:', e);

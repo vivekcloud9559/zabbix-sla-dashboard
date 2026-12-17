@@ -58,23 +58,30 @@ export const SlaReports: React.FC<SlaReportsProps> = ({
     fetchSlas();
   }, [fetchSlas]);
 
-  const handleExportExcel = () => {
+  const triggerExport = (format: 'excel' | 'csv') => {
     const token = localStorage.getItem('sla_token');
     const params = new URLSearchParams();
     params.append('type', 'sla');
     params.append('token', token || '');
     if (selectedServerId) params.append('server_id', selectedServerId);
-    window.open(`/api/export/excel?${params.toString()}`, '_blank');
+    if (search.trim()) params.append('search', search.trim());
+    if (statusFilter !== 'All') params.append('status', statusFilter);
+    if (periodFilter) params.append('period', periodFilter);
+    if (periodFilter === 'custom') {
+      if (startDate) params.append('start_date', startDate);
+      if (endDate) params.append('end_date', endDate);
+    }
+    const a = document.createElement('a');
+    a.href = `/api/export/${format}?${params.toString()}`;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   };
 
-  const handleExportCsv = () => {
-    const token = localStorage.getItem('sla_token');
-    const params = new URLSearchParams();
-    params.append('type', 'sla');
-    params.append('token', token || '');
-    if (selectedServerId) params.append('server_id', selectedServerId);
-    window.open(`/api/export/csv?${params.toString()}`, '_blank');
-  };
+  const handleExportExcel = () => triggerExport('excel');
+  const handleExportCsv = () => triggerExport('csv');
 
   const activeServerMeta = availableServers.find(s => s.id === selectedServerId) || availableServers[0];
 

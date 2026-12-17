@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, ShieldAlert, Activity, GitBranch, Users, Settings, FileText, Clock, ChevronLeft, ChevronRight } from 'lucide-react';
+import { LayoutDashboard, LayoutGrid, ShieldAlert, Activity, GitBranch, Users, Settings, FileText, Clock, ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface SidebarProps {
   currentTab: string;
@@ -14,6 +14,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setCurrentTab, use
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'zabbix-dashboards', label: 'Zabbix Dashboards', icon: LayoutGrid },
     { id: 'sla-reports', label: 'SLA Reports', icon: ShieldAlert },
     { id: 'excluded-downtimes', label: 'Excluded Downtimes', icon: Clock },
     { id: 'availability', label: 'Availability Reports', icon: Activity },

@@ -126,3 +126,67 @@ export interface AuditLog {
   timestamp: string;
 }
 
+export interface ZabbixDashboardPageSummary {
+  dashboard_pageid: string;
+  name: string;
+  widget_count: number;
+}
+
+export interface ZabbixDashboardSummary {
+  dashboardid: string;
+  name: string;
+  display_period?: string;
+  auto_start?: string;
+  page_count: number;
+  widget_count: number;
+  widget_types: string[];
+  pages: ZabbixDashboardPageSummary[];
+  is_imported?: boolean;
+  imported_record_id?: string | null;
+}
+
+export interface ImportedZabbixDashboard {
+  id: string;
+  server_id: string;
+  dashboardid: string;
+  name: string;
+  custom_name?: string | null;
+  page_count: number;
+  widget_count: number;
+  imported_by: string;
+  imported_at: string;
+}
+
+export interface HydratedZabbixWidget {
+  widgetid: string;
+  type: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  view_mode?: number;
+  status: 'ok' | 'empty' | 'unsupported' | 'error';
+  error?: string;
+  data: any;
+}
+
+export interface RenderedZabbixDashboard {
+  dashboardid: string;
+  name: string;
+  display_period: number;
+  grid_columns: number;
+  page_index: number;
+  pages: Array<{
+    dashboard_pageid: string;
+    name: string;
+    widget_count: number;
+  }>;
+  widgets: HydratedZabbixWidget[];
+  frontend_dashboard_url?: string | null;
+  time_range: string;
+  refreshed_at: string;
+  is_live: boolean;
+}
+
+

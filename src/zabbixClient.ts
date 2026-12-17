@@ -433,4 +433,89 @@ export class ZabbixClient {
     }
     return await this.call('event.get', params);
   }
+
+  /**
+   * Fetch Zabbix Dashboards including pages and widget definitions
+   */
+  public async getDashboards(options: any = {}): Promise<any[]> {
+    const params: any = {
+      output: 'extend',
+      selectPages: 'extend',
+      ...options
+    };
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+    return await this.call('dashboard.get', params);
+  }
+
+  /**
+   * Fetch Zabbix Items (used to hydrate dashboard item, gauge, graph, top hosts, and honeycomb widgets)
+   */
+  public async getItems(options: any = {}): Promise<any[]> {
+    const isCount = !!options.countOutput;
+    const params: any = isCount
+      ? { monitored: true, ...options }
+      : {
+          output: ['itemid', 'hostid', 'name', 'key_', 'units', 'value_type', 'lastvalue', 'lastclock', 'prevvalue', 'status'],
+          selectHosts: ['hostid', 'host', 'name'],
+          monitored: true,
+          ...options
+        };
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+    return await this.call('item.get', params);
+  }
+
+  /**
+   * Fetch classic Zabbix Graphs with their associated items and hosts
+   */
+  public async getGraphs(options: any = {}): Promise<any[]> {
+    const params: any = {
+      output: ['graphid', 'name', 'graphtype', 'width', 'height', 'yaxismin', 'yaxismax'],
+      selectItems: ['itemid', 'hostid', 'name', 'key_', 'units', 'value_type', 'lastvalue', 'lastclock'],
+      selectGraphItems: ['gitemid', 'itemid', 'color', 'drawtype', 'sortorder'],
+      selectHosts: ['hostid', 'host', 'name'],
+      ...options
+    };
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+    return await this.call('graph.get', params);
+  }
+
+  /**
+   * Fetch Item History values for time-series charts
+   */
+  public async getHistory(options: any = {}): Promise<any[]> {
+    const params: any = {
+      output: 'extend',
+      history: 0,
+      sortfield: 'clock',
+      sortorder: 'ASC',
+      limit: 500,
+      ...options
+    };
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+    return await this.call('history.get', params);
+  }
+
+  /**
+   * Fetch Item Trend values (hourly rollups for multi-day time ranges)
+   */
+  public async getTrends(options: any = {}): Promise<any[]> {
+    const params: any = {
+      output: ['itemid', 'clock', 'num', 'value_min', 'value_avg', 'value_max'],
+      limit: 500,
+      ...options
+    };
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+    return await this.call('trend.get', params);
+  }
 }
+

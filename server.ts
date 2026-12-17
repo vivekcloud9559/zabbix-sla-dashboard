@@ -14,6 +14,12 @@ import * as XLSX from 'xlsx';
 import { Parser } from 'json2csv';
 import { JsonDatabase } from './src/database.ts';
 import { ZabbixClient, formatDuration, formatDurationDHMS, timeAgo } from './src/zabbixClient.ts';
+import {
+  summarizeZabbixDashboards,
+  renderLiveZabbixDashboard,
+  getDemoZabbixDashboards,
+  renderDemoZabbixDashboard
+} from './src/zabbixDashboardEngine.ts';
 
 // Automatically allow internal / self-signed TLS certificates common on on-premises Zabbix setups
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
@@ -2181,6 +2187,217 @@ app.get('/api/zabbix/triggers', authenticateToken, async (req, res) => {
   }
 });
 
+// --- Zabbix Dashboard Import & Live Rendering Endpoints ---
+
+// 1. List available dashboards from connected Zabbix server (with import status)
+app.get('/api/zabbix/dashboards', authenticateToken, async (req, res) => {
+  try {
+    const serverId = (req.query.server_id as string) || '';
+    const client = getActiveZabbixClient(serverId);
+    const effectiveServerId = client?.config.id || serverId || 'demo';
+    const importedList = db.data.imported_dashboards.filter(d => d.server_id === effectiveServerId);
+    const importedMap = new Map(importedList.map(d => [String(d.dashboardid), d]));
+
+    if (client) {
+      try {
+        const rawDashboards = await client.getDashboards();
+        const summarized = summarizeZabbixDashboards(rawDashboards).map(d => {
+          const imp = importedMap.get(d.dashboardid);
+          return {
+            ...d,
+            is_imported: Boolean(imp),
+            imported_record_id: imp ? imp.id : null
+          };
+        });
+        return res.json({
+          dashboards: summarized,
+          imported: importedList,
+          server_id: effectiveServerId,
+          server_url: client.config.api_url,
+          is_live: true,
+          error: null
+        });
+      } catch (err: any) {
+        console.error('Failed to fetch dashboards from Zabbix:', err.message);
+        return res.status(502).json({
+          dashboards: [],
+          imported: importedList,
+          server_id: effectiveServerId,
+          server_url: client.config.api_url,
+          is_live: true,
+          error: err.message || 'Failed to fetch dashboards from Zabbix'
+        });
+      }
+    }
+
+    const demoDashboards = getDemoZabbixDashboards().map(d => {
+      const imp = importedMap.get(d.dashboardid);
+      return {
+        ...d,
+        is_imported: Boolean(imp),
+        imported_record_id: imp ? imp.id : null
+      };
+    });
+
+    return res.json({
+      dashboards: demoDashboards,
+      imported: importedList,
+      server_id: effectiveServerId,
+      is_live: false,
+      error: null
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. List dashboards imported into the portal
+app.get('/api/zabbix/dashboards/imported', authenticateToken, (req, res) => {
+  try {
+    const serverId = (req.query.server_id as string) || '';
+    const client = getActiveZabbixClient(serverId);
+    const effectiveServerId = client?.config.id || serverId || 'demo';
+    const imported = db.data.imported_dashboards.filter(d => d.server_id === effectiveServerId);
+    return res.json({
+      imported,
+      server_id: effectiveServerId,
+      is_live: Boolean(client)
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Import one or multiple Zabbix dashboards into the portal
+app.post('/api/zabbix/dashboards/import', authenticateToken, async (req, res) => {
+  try {
+    const { dashboardid, dashboardids, server_id, custom_name } = req.body || {};
+    const targetIds: string[] = Array.isArray(dashboardids)
+      ? dashboardids.map((id: any) => String(id).trim()).filter(Boolean)
+      : (dashboardid ? [String(dashboardid).trim()] : []);
+
+    if (targetIds.length === 0) {
+      return res.status(400).json({ error: 'At least one Zabbix dashboardid is required to import.' });
+    }
+
+    const client = getActiveZabbixClient(server_id as string);
+    const effectiveServerId = client?.config.id || (server_id as string) || 'demo';
+    const user = (req as any).user;
+
+    let sourceDashboards: ReturnType<typeof summarizeZabbixDashboards> = [];
+    if (client) {
+      const raw = await client.getDashboards({ dashboardids: targetIds });
+      sourceDashboards = summarizeZabbixDashboards(raw);
+    } else {
+      sourceDashboards = getDemoZabbixDashboards().filter(d => targetIds.includes(d.dashboardid));
+    }
+
+    if (sourceDashboards.length === 0) {
+      return res.status(404).json({ error: 'Selected Zabbix dashboard(s) were not found on the active server.' });
+    }
+
+    const savedRecords = [];
+    for (const dash of sourceDashboards) {
+      const existing = db.data.imported_dashboards.find(
+        d => d.server_id === effectiveServerId && d.dashboardid === dash.dashboardid
+      );
+      if (existing) {
+        existing.name = dash.name;
+        existing.page_count = dash.page_count;
+        existing.widget_count = dash.widget_count;
+        if (targetIds.length === 1 && typeof custom_name === 'string' && custom_name.trim()) {
+          existing.custom_name = custom_name.trim().slice(0, 120);
+        }
+        savedRecords.push(existing);
+      } else {
+        const record = {
+          id: `zdash-${uuidv4()}`,
+          server_id: effectiveServerId,
+          dashboardid: dash.dashboardid,
+          name: dash.name,
+          custom_name: targetIds.length === 1 && typeof custom_name === 'string' && custom_name.trim()
+            ? custom_name.trim().slice(0, 120)
+            : null,
+          page_count: dash.page_count,
+          widget_count: dash.widget_count,
+          imported_by: user?.username || 'admin',
+          imported_at: new Date().toISOString()
+        };
+        db.data.imported_dashboards.push(record);
+        savedRecords.push(record);
+      }
+    }
+
+    db.save();
+    logAudit(
+      user?.id || null,
+      user?.username || 'admin',
+      'ZABBIX_DASHBOARD_IMPORTED',
+      `Imported ${savedRecords.length} Zabbix dashboard(s): ${savedRecords.map(r => r.name).join(', ')}`
+    );
+
+    return res.json({
+      success: true,
+      imported: savedRecords
+    });
+  } catch (err: any) {
+    console.error('Failed to import Zabbix dashboard:', err.message);
+    return res.status(502).json({ error: err.message || 'Failed to import Zabbix dashboard' });
+  }
+});
+
+// 4. Remove an imported Zabbix dashboard from the portal
+app.delete('/api/zabbix/dashboards/imported/:id', authenticateToken, (req, res) => {
+  try {
+    const recordId = String(req.params.id || '').trim();
+    const existing = db.data.imported_dashboards.find(d => d.id === recordId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Imported dashboard record not found.' });
+    }
+
+    db.data.imported_dashboards = db.data.imported_dashboards.filter(d => d.id !== recordId);
+    db.save();
+
+    const user = (req as any).user;
+    logAudit(
+      user?.id || null,
+      user?.username || 'admin',
+      'ZABBIX_DASHBOARD_REMOVED',
+      `Removed imported Zabbix dashboard: ${existing.name} (#${existing.dashboardid})`
+    );
+
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 5. Render a live Zabbix dashboard page with hydrated widgets
+app.get('/api/zabbix/dashboards/:dashboardid/render', authenticateToken, async (req, res) => {
+  try {
+    const dashboardid = String(req.params.dashboardid || '').trim();
+    if (!dashboardid) {
+      return res.status(400).json({ error: 'dashboardid is required.' });
+    }
+    const serverId = (req.query.server_id as string) || '';
+    const pageIndex = Math.max(0, parseInt(String(req.query.page_index || '0'), 10) || 0);
+    const timeRange = (req.query.time_range as string) || '6h';
+
+    const client = getActiveZabbixClient(serverId);
+    if (client) {
+      const rendered = await renderLiveZabbixDashboard(client, dashboardid, pageIndex, timeRange);
+      return res.json(rendered);
+    }
+
+    const demoRendered = renderDemoZabbixDashboard(dashboardid, pageIndex, timeRange);
+    return res.json(demoRendered);
+  } catch (err: any) {
+    const status = err?.statusCode === 404 ? 404 : 502;
+    console.error('Failed to render Zabbix dashboard:', err.message);
+    return res.status(status).json({ error: err.message || 'Failed to render Zabbix dashboard' });
+  }
+});
+
 // Reset Database to clean state
 app.post('/api/settings/reset-database', authenticateToken, requirePlatformAdmin, (req, res) => {
   try {
@@ -2724,7 +2941,7 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
         XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
       }
     } else if (type === 'excluded_downtimes') {
-      let exclData = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : [...MOCK_EXCLUDED_DOWNTIMES];
+      let exclData = client ? await fetchRealExcludedDowntimes(client) : [...MOCK_EXCLUDED_DOWNTIMES];
       if (search) {
         const q = String(search).toLowerCase();
         exclData = exclData.filter((e: any) => (e.sla_name && e.sla_name.toLowerCase().includes(q)) || (e.reason && e.reason.toLowerCase().includes(q)) || (e.service_name && e.service_name.toLowerCase().includes(q)));
@@ -2742,9 +2959,18 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
       const ws = XLSX.utils.json_to_sheet(wsData);
       XLSX.utils.book_append_sheet(wb, ws, 'Excluded Downtimes');
     } else {
-      let slasData = client ? await fetchRealZabbixSlas(client, period as string, start_date as string, end_date as string).catch(() => MOCK_SLAS) : [...MOCK_SLAS];
+      const periodLabel = period === 'custom' && start_date && end_date
+        ? `${start_date} to ${end_date}`
+        : period === 'last_7_days'
+          ? 'Last 7 Days'
+          : period === 'current_month'
+            ? 'Current Month'
+            : 'Last 30 Days';
+      let slasData = client
+        ? await fetchRealZabbixSlas(client, period as string, start_date as string, end_date as string)
+        : MOCK_SLAS.map(s => ({ ...s, period: periodLabel }));
       if (search) {
-        const q = String(search).toLowerCase();
+        const q = String(search).trim().toLowerCase();
         slasData = slasData.filter((s: any) => (s.name && s.name.toLowerCase().includes(q)) || (s.service_name && s.service_name.toLowerCase().includes(q)));
       }
       if (status && status !== 'All') {
@@ -2759,14 +2985,12 @@ app.get('/api/export/excel', authenticateToken, async (req, res) => {
         'Achieved SLA (%)': s.achieved_sli,
         'Uptime': s.uptime,
         'Downtime': s.downtime,
+        'Excluded Downtime': s.excluded_downtime || '0m',
         'Error Budget': s.error_budget,
         'Compliance Status': s.status
       }));
       const ws = XLSX.utils.json_to_sheet(wsData);
       XLSX.utils.book_append_sheet(wb, ws, 'SLA Summary');
-
-      const wsSource = XLSX.utils.json_to_sheet(MOCK_SOURCE_MAPPINGS);
-      XLSX.utils.book_append_sheet(wb, wsSource, 'Source Mapping');
     }
 
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
@@ -2847,22 +3071,42 @@ app.get('/api/export/csv', authenticateToken, async (req, res) => {
         problem_count: a.problem_count ?? a.incidents
       }));
     } else if (type === 'excluded_downtimes') {
-      let exclData = client ? await fetchRealExcludedDowntimes(client).catch(() => MOCK_EXCLUDED_DOWNTIMES) : [...MOCK_EXCLUDED_DOWNTIMES];
+      let exclData = client ? await fetchRealExcludedDowntimes(client) : [...MOCK_EXCLUDED_DOWNTIMES];
       if (search) {
         const q = String(search).toLowerCase();
         exclData = exclData.filter((e: any) => (e.sla_name && e.sla_name.toLowerCase().includes(q)) || (e.reason && e.reason.toLowerCase().includes(q)) || (e.service_name && e.service_name.toLowerCase().includes(q)));
       }
       data = exclData;
     } else {
-      let slasData = client ? await fetchRealZabbixSlas(client, period as string, start_date as string, end_date as string).catch(() => MOCK_SLAS) : [...MOCK_SLAS];
+      const periodLabel = period === 'custom' && start_date && end_date
+        ? `${start_date} to ${end_date}`
+        : period === 'last_7_days'
+          ? 'Last 7 Days'
+          : period === 'current_month'
+            ? 'Current Month'
+            : 'Last 30 Days';
+      let slasData = client
+        ? await fetchRealZabbixSlas(client, period as string, start_date as string, end_date as string)
+        : MOCK_SLAS.map(s => ({ ...s, period: periodLabel }));
       if (search) {
-        const q = String(search).toLowerCase();
+        const q = String(search).trim().toLowerCase();
         slasData = slasData.filter((s: any) => (s.name && s.name.toLowerCase().includes(q)) || (s.service_name && s.service_name.toLowerCase().includes(q)));
       }
       if (status && status !== 'All') {
         slasData = slasData.filter((s: any) => s.status === status);
       }
-      data = slasData;
+      data = slasData.map(s => ({
+        sla_name: s.name,
+        service_name: s.service_name,
+        period: s.period,
+        target_sli: s.target_sli,
+        achieved_sli: s.achieved_sli,
+        uptime: s.uptime,
+        downtime: s.downtime,
+        excluded_downtime: s.excluded_downtime || '0m',
+        error_budget: s.error_budget,
+        status: s.status
+      }));
     }
 
     let csv = '';
@@ -2871,6 +3115,10 @@ app.get('/api/export/csv', authenticateToken, async (req, res) => {
       csv = json2csvParser.parse(data);
     } else if (type === 'availability') {
       csv = 'trigger,host,group,template,severity,period,ok_percent,problem_percent,ok_duration,problem_duration,total_duration,problem_count\n';
+    } else if (type === 'excluded_downtimes') {
+      csv = 'sla_name,service_name,reason,start_time,end_time,duration,status\n';
+    } else {
+      csv = 'sla_name,service_name,period,target_sli,achieved_sli,uptime,downtime,excluded_downtime,error_budget,status\n';
     }
 
     res.setHeader('Content-Disposition', `attachment; filename=SLA_Insights_${type || 'report'}_${Date.now()}.csv`);
