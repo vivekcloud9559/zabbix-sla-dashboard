@@ -11,13 +11,20 @@ interface DashboardProps {
 export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, selectedServerId }) => {
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [periodFilter, setPeriodFilter] = useState('last_30_days');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
 
   useEffect(() => {
     const fetchStats = async () => {
       setLoading(true);
       try {
-        const param = selectedServerId ? `?server_id=${encodeURIComponent(selectedServerId)}` : '';
-        const data = await apiFetch(`/api/dashboard/stats${param}`);
+        const params = new URLSearchParams();
+        if (selectedServerId) params.append('server_id', selectedServerId);
+        if (periodFilter) params.append('period', periodFilter);
+        if (startDate) params.append('start_date', startDate);
+        if (endDate) params.append('end_date', endDate);
+        const data = await apiFetch(`/api/dashboard/stats?${params.toString()}`);
         setStats(data);
       } catch (err) {
         console.error('Failed to fetch dashboard stats', err);
@@ -26,7 +33,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, selectedServer
       }
     };
     fetchStats();
-  }, [selectedServerId]);
+  }, [selectedServerId, periodFilter, startDate, endDate]);
 
   if (loading || !stats) {
     return (
@@ -41,13 +48,52 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, selectedServer
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">SLA & Monitoring Dashboard</h1>
-          <p className="text-sm text-slate-400 mt-1">Real-time Zabbix SLA compliance and availability telemetry (Reporting Period: Last 30 Days)</p>
+          <p className="text-sm text-slate-400 mt-1">
+            Real-time Zabbix SLA compliance and availability telemetry (Reporting Period:{' '}
+            {periodFilter === 'last_7_days' ? 'Last 7 Days' :
+             periodFilter === 'current_month' ? 'Current Month' :
+             periodFilter === 'custom' ? `Custom Range (${startDate || 'Start'} to ${endDate || 'End'})` :
+             'Last 30 Days'})
+          </p>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 px-3.5 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-300">
-            <Calendar className="w-4 h-4 text-indigo-400" />
-            <span>Last 30 Days (UTC)</span>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2 flex flex-col">
+            <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold mb-1">Reporting Period</span>
+            <select
+              value={periodFilter}
+              onChange={(e) => setPeriodFilter(e.target.value)}
+              className="bg-transparent text-white text-xs font-medium focus:outline-none cursor-pointer"
+            >
+              <option value="last_30_days" className="bg-slate-900">Last 30 Days</option>
+              <option value="current_month" className="bg-slate-900">Current Month</option>
+              <option value="last_7_days" className="bg-slate-900">Last 7 Days</option>
+              <option value="custom" className="bg-slate-900">Custom Date Range</option>
+            </select>
           </div>
+
+          {periodFilter === 'custom' && (
+            <>
+              <div className="bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2 flex flex-col">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold mb-1">Start Date</span>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="bg-transparent text-white text-xs font-medium focus:outline-none cursor-pointer"
+                />
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2 flex flex-col">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold mb-1">End Date</span>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="bg-transparent text-white text-xs font-medium focus:outline-none cursor-pointer"
+                />
+              </div>
+            </>
+          )}
         </div>
       </div>
 

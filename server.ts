@@ -592,18 +592,36 @@ function parseReportingInterval(period?: string, startDate?: string, endDate?: s
       d2.setHours(23, 59, 59, 999);
       return { periodFrom: Math.floor(d1.getTime() / 1000), periodTo: Math.floor(d2.getTime() / 1000), label: 'Yesterday' };
     }
+    case 'current_month': {
+      const d = new Date();
+      d.setDate(1);
+      d.setHours(0, 0, 0, 0);
+      return { periodFrom: Math.floor(d.getTime() / 1000), periodTo: now, label: 'Current Month' };
+    }
     case 'last_7_days': {
-      return { periodFrom: now - 7 * 86400, periodTo: now, label: 'Last 7 Days' };
+      const d = new Date();
+      d.setDate(d.getDate() - 7);
+      d.setHours(0, 0, 0, 0);
+      return { periodFrom: Math.floor(d.getTime() / 1000), periodTo: now, label: 'Last 7 Days' };
     }
     case 'last_quarter': {
-      return { periodFrom: now - 90 * 86400, periodTo: now, label: 'Last 90 Days' };
+      const d = new Date();
+      d.setDate(d.getDate() - 90);
+      d.setHours(0, 0, 0, 0);
+      return { periodFrom: Math.floor(d.getTime() / 1000), periodTo: now, label: 'Last 90 Days' };
     }
     case 'last_year': {
-      return { periodFrom: now - 365 * 86400, periodTo: now, label: 'Last 365 Days' };
+      const d = new Date();
+      d.setDate(d.getDate() - 365);
+      d.setHours(0, 0, 0, 0);
+      return { periodFrom: Math.floor(d.getTime() / 1000), periodTo: now, label: 'Last 365 Days' };
     }
     case 'last_30_days':
     default: {
-      return { periodFrom: now - 30 * 86400, periodTo: now, label: 'Last 30 Days' };
+      const d = new Date();
+      d.setDate(d.getDate() - 30);
+      d.setHours(0, 0, 0, 0);
+      return { periodFrom: Math.floor(d.getTime() / 1000), periodTo: now, label: 'Last 30 Days' };
     }
   }
 }
@@ -955,11 +973,11 @@ async function fetchRealSlaMapping(client: ZabbixClient, slaId: string) {
   };
 }
 
-async function fetchRealDashboardStats(client: ZabbixClient) {
+async function fetchRealDashboardStats(client: ZabbixClient, period?: string, startDate?: string, endDate?: string) {
   // Verify server reachability and token validity first - bubble up errors if failing
   await client.testConnection();
 
-  const slas = await fetchRealZabbixSlas(client, 'last_30_days').catch(() => []);
+  const slas = await fetchRealZabbixSlas(client, period, startDate, endDate).catch(() => []);
   const services = await client.getServices().catch(() => []);
   const hosts = await client.getHosts({ countOutput: true }).catch(() => 0);
   const triggers = await client.getTriggers({ countOutput: true }).catch(() => 0);
@@ -1557,10 +1575,13 @@ app.post('/api/settings/reset-database', authenticateToken, requirePlatformAdmin
 app.get('/api/dashboard/stats', authenticateToken, async (req, res) => {
   try {
     const serverId = req.query.server_id as string;
+    const period = req.query.period as string;
+    const startDate = req.query.start_date as string;
+    const endDate = req.query.end_date as string;
     const client = getActiveZabbixClient(serverId);
     if (client) {
       try {
-        const stats = await fetchRealDashboardStats(client);
+        const stats = await fetchRealDashboardStats(client, period, startDate, endDate);
         return res.json({
           ...stats,
           is_live: true,
