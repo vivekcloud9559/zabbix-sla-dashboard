@@ -24,9 +24,13 @@ export interface SlaItem {
 
 export interface AvailabilityItem {
   group: string;
+  groups?: string[];
   template?: string;
+  templateid?: string;
   host: string;
+  hostid?: string;
   trigger: string;
+  triggerid?: string;
   severity: string;
   period: string;
   total_duration: string;
@@ -52,6 +56,14 @@ export interface HostGroupOption {
   name: string;
 }
 
+export interface HostOption {
+  hostid: string;
+  host: string;
+  name: string;
+  groups?: HostGroupOption[];
+  parentTemplates?: TemplateOption[];
+}
+
 export interface TemplateOption {
   templateid: string;
   name: string;
@@ -61,6 +73,7 @@ export interface TriggerOption {
   triggerid: string;
   description: string;
   priority: string;
+  is_prototype?: boolean;
 }
 
 export interface ZabbixConnection {

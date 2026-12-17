@@ -223,40 +223,134 @@ export class ZabbixClient {
    */
   public async getTriggers(options: any = {}): Promise<any[]> {
     const params: any = {
-      output: ['triggerid', 'description', 'expression', 'priority', 'status', 'value', 'lastchange', 'error'],
+      output: ['triggerid', 'description', 'expression', 'priority', 'status', 'value', 'lastchange', 'error', 'templateid', 'flags'],
       selectHosts: ['hostid', 'host', 'name'],
-      selectItems: ['itemid', 'name', 'key_'],
+      selectItems: ['itemid', 'name', 'key_', 'templateid'],
       selectTags: 'extend',
       monitored: true,
       expandExpression: true,
+      expandDescription: true,
+      ...options
+    };
+    // Allow explicit removal of flags (e.g. monitored: undefined when fetching template triggers)
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) {
+        delete params[key];
+      }
+    }
+    return await this.call('trigger.get', params);
+  }
+
+  /**
+   * Fetch Triggers belonging natively to specified Templates (without monitored: true!)
+   */
+  public async getTemplateTriggers(templateIds: string[], options: any = {}): Promise<any[]> {
+    if (!templateIds || templateIds.length === 0) return [];
+    const params: any = {
+      output: ['triggerid', 'description', 'expression', 'priority', 'status', 'templateid', 'flags'],
+      templateids: templateIds,
+      selectHosts: ['hostid', 'host', 'name'],
       ...options
     };
     return await this.call('trigger.get', params);
   }
 
   /**
-   * Fetch Host Groups
+   * Fetch Trigger Prototypes (LLD) belonging to Templates or Hosts
    */
-  public async getHostGroups(options: any = {}): Promise<any[]> {
-    return await this.call('hostgroup.get', {
-      output: ['groupid', 'name'],
-      real_hosts: true,
+  public async getTriggerPrototypes(options: any = {}): Promise<any[]> {
+    const params: any = {
+      output: ['triggerid', 'description', 'priority', 'status', 'templateid'],
+      selectHosts: ['hostid', 'host', 'name'],
+      selectDiscoveryRule: ['itemid', 'name', 'templateid'],
       ...options
-    });
+    };
+    return await this.call('triggerprototype.get', params);
   }
 
   /**
-   * Fetch Hosts
+   * Fetch Discovery Rules belonging to Templates or Hosts
    */
-  public async getHosts(options: any = {}): Promise<any[]> {
+  public async getDiscoveryRules(options: any = {}): Promise<any[]> {
     const params: any = {
-      output: ['hostid', 'host', 'name', 'status'],
-      selectGroups: ['groupid', 'name'],
-      selectParentTemplates: ['templateid', 'name'],
-      monitored_hosts: true,
+      output: ['itemid', 'hostid', 'name', 'templateid'],
       ...options
     };
-    return await this.call('host.get', params);
+    return await this.call('discoveryrule.get', params);
+  }
+
+  /**
+   * Fetch Host Groups (compatible with Zabbix 6.0, 6.4, and 7.0)
+   */
+  public async getHostGroups(options: any = {}): Promise<any[]> {
+    const params: any = {
+      output: ['groupid', 'name'],
+      with_hosts: true,
+      ...options
+    };
+    try {
+      return await this.call('hostgroup.get', params);
+    } catch (err: any) {
+      // Fallback for Zabbix 6.0 LTS where with_hosts may not exist and real_hosts is used
+      if (err?.message && /with_hosts|unexpected parameter|Invalid parameter/i.test(err.message)) {
+        const legacyParams: any = {
+          output: ['groupid', 'name'],
+          real_hosts: true,
+          ...options
+        };
+        delete legacyParams.with_hosts;
+        return await this.call('hostgroup.get', legacyParams);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Fetch Hosts (compatible with Zabbix 6.0 selectGroups and Zabbix 6.2+/7.0 selectHostGroups)
+   * Always normalizes host.groups so callers can reliably inspect all host groups a host belongs to.
+   */
+  public async getHosts(options: any = {}): Promise<any[]> {
+    const isCount = !!options.countOutput;
+    const params: any = isCount
+      ? { monitored_hosts: true, ...options }
+      : {
+          output: ['hostid', 'host', 'name', 'status'],
+          selectHostGroups: ['groupid', 'name'],
+          selectParentTemplates: ['templateid', 'name'],
+          monitored_hosts: true,
+          ...options
+        };
+
+    // Allow callers to explicitly omit keys via undefined
+    for (const key of Object.keys(params)) {
+      if (params[key] === undefined) delete params[key];
+    }
+
+    let result: any;
+    try {
+      result = await this.call('host.get', params);
+    } catch (err: any) {
+      // Fallback for Zabbix 6.0 LTS where selectHostGroups is not supported (uses selectGroups)
+      if (!isCount && err?.message && /selectHostGroups|unexpected parameter|Invalid parameter/i.test(err.message)) {
+        const legacyParams: any = { ...params };
+        if (legacyParams.selectHostGroups) {
+          legacyParams.selectGroups = legacyParams.selectHostGroups;
+          delete legacyParams.selectHostGroups;
+        }
+        result = await this.call('host.get', legacyParams);
+      } else {
+        throw err;
+      }
+    }
+
+    if (Array.isArray(result)) {
+      return result.map((h: any) => ({
+        ...h,
+        groups: Array.isArray(h.hostgroups) ? h.hostgroups : (Array.isArray(h.groups) ? h.groups : []),
+        parentTemplates: Array.isArray(h.parentTemplates) ? h.parentTemplates : []
+      }));
+    }
+    return result;
   }
 
   /**
